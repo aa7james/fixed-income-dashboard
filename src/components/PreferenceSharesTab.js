@@ -54,9 +54,15 @@ const loadLiq = () => {
   try { return JSON.parse(localStorage.getItem(LIQ_STORE_KEY)) || {}; } catch { return {}; }
 };
 
+const PX_STORE_KEY = 'prefSharePriceOverrides';
+const loadPx = () => {
+  try { return JSON.parse(localStorage.getItem(PX_STORE_KEY)) || {}; } catch { return {}; }
+};
+
 export default function PreferenceSharesTab({ data, instruments }) {
   const [sortKey, setSortKey] = useState('yield');
   const [liqNotes, setLiqNotes] = useState(loadLiq);
+  const [pxOverrides, setPxOverrides] = useState(loadPx);
   const latest = data?.dataRows?.[data.dataRows.length - 1];
   const prime = latest ? num(latest[PRIME_KEY]) : null;
 
@@ -65,6 +71,18 @@ export default function PreferenceSharesTab({ data, instruments }) {
       const next = { ...prev, [code]: text };
       if (!text) delete next[code];
       try { localStorage.setItem(LIQ_STORE_KEY, JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
+
+  // Manual price override (Rand). Blank reverts to the live Bloomberg price.
+  const setPx = (code, text) => {
+    setPxOverrides(prev => {
+      const next = { ...prev };
+      const v = Number(text);
+      if (text === '' || text == null || !isFinite(v) || v <= 0) delete next[code];
+      else next[code] = v;
+      try { localStorage.setItem(PX_STORE_KEY, JSON.stringify(next)); } catch {}
       return next;
     });
   };
@@ -80,7 +98,10 @@ export default function PreferenceSharesTab({ data, instruments }) {
       const priceC = num(latest[code]);                 // cents
       const indYld = num(latest[`${code} INDY`]);        // Bloomberg indicated (forward) yield, %
       const lastDivC = num(latest[`${code} LDIV`]);      // last declared dividend, cents
-      const priceR = toR(priceC);
+      const bbPriceR = toR(priceC);                      // live Bloomberg price, Rand
+      const ovR = num(pxOverrides[code]);                // manual override, Rand (or null)
+      const priceR = ovR != null ? ovR : bbPriceR;
+      const pxOverridden = ovR != null;
 
       let fwdYield = null, fwdDivR = null, basis = null;
       if (meta.pctPrime != null && prime != null && priceR > 0) {
@@ -101,7 +122,7 @@ export default function PreferenceSharesTab({ data, instruments }) {
       return {
         code, issuer: meta.issuer || code, note: meta.note || null,
         pctPrime: meta.pctPrime ?? null, verified: !!meta.verified,
-        priceR, lastDivR: toR(lastDivC), fwdDivR, fwdYield,
+        priceR, bbPriceR, pxOverridden, lastDivR: toR(lastDivC), fwdDivR, fwdYield,
         fwdYieldNet: fwdYield != null ? fwdYield * (1 - DWT) : null,
         basis,
       };
@@ -113,7 +134,7 @@ export default function PreferenceSharesTab({ data, instruments }) {
       issuer: (a, b) => a.issuer.localeCompare(b.issuer),
     };
     return out.sort(cmp[sortKey] || cmp.yield);
-  }, [latest, instruments, prime, sortKey]);
+  }, [latest, instruments, prime, sortKey, pxOverrides]);
 
   const live = rows.filter(r => r.fwdYield != null);
   const avg = live.length ? live.reduce((a, r) => a + r.fwdYield, 0) / live.length : null;
@@ -167,7 +188,29 @@ export default function PreferenceSharesTab({ data, instruments }) {
                   {r.pctPrime != null ? `${r.pctPrime}%` : '—'}
                   {r.pctPrime != null && !r.verified && <span title="from the workbook — not yet re-verified by me" style={{ color: '#64748b' }}> *</span>}
                 </td>
-                <td style={td({ textAlign: 'right', color: '#94a3b8' })}>{fmtR(r.priceR)}</td>
+                <td style={td({ textAlign: 'right', padding: '4px 10px' })}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4 }}>
+                    <span style={{ color: '#64748b', fontSize: 12 }}>R</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      inputMode="decimal"
+                      value={r.pxOverridden ? r.priceR : ''}
+                      onChange={e => setPx(r.code, e.target.value)}
+                      placeholder={r.bbPriceR != null ? r.bbPriceR.toFixed(2) : '—'}
+                      title={r.pxOverridden
+                        ? `Manual override. Bloomberg price: ${fmtR(r.bbPriceR)}. Clear the box to revert.`
+                        : 'Bloomberg PX_LAST. Type a price here to override it.'}
+                      style={{
+                        width: 72, textAlign: 'right', fontVariantNumeric: 'tabular-nums',
+                        background: r.pxOverridden ? '#2a2113' : '#0b1220',
+                        border: `1px solid ${r.pxOverridden ? '#b45309' : '#334155'}`,
+                        borderRadius: 6, color: r.pxOverridden ? '#fbbf24' : '#e2e8f0',
+                        fontSize: 13, padding: '4px 6px', outline: 'none',
+                      }}
+                    />
+                  </div>
+                </td>
                 <td style={td({ textAlign: 'right', color: '#94a3b8' })}>{fmtR(r.lastDivR)}</td>
                 <td style={td({ textAlign: 'right', color: '#e2e8f0', fontWeight: 600 })}>{fmtR(r.fwdDivR)}</td>
                 <td style={td({ textAlign: 'right', fontWeight: 700, color: r.fwdYield != null ? '#4ade80' : '#475569' })}>{fmtPct(r.fwdYield)}</td>
@@ -192,7 +235,7 @@ export default function PreferenceSharesTab({ data, instruments }) {
         “Forward yield” is that ÷ price. <strong style={{ color: '#94a3b8' }}>% of prime</strong> basis: dividend = (% of prime × live prime) on R100 par — the current run-rate.
         <strong style={{ color: '#94a3b8' }}> Bloomberg indicated</strong> basis: Bloomberg’s indicated (forward) dividend annualised from the latest payment — used where the % of prime isn’t confirmed.
         A <span style={{ color: '#64748b' }}>*</span> marks a % not yet re-verified by me (Netcare and Discovery are verified).
-        Prices are Bloomberg PX_LAST; “Last dividend” is the most recent declared payment per share. Yields are gross of dividends tax.
+        Prices are Bloomberg PX_LAST — <strong style={{ color: '#fbbf24' }}>type in the price box to override</strong> (amber = your price; the forward yield recalculates off it; clear the box to go back to Bloomberg). “Last dividend” is the most recent declared payment per share. Yields are gross of dividends tax.
       </p>
     </div>
   );
