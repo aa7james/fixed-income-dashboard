@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ComposedChart, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip,
-  ResponsiveContainer, Legend,
+  ResponsiveContainer, Legend, ReferenceLine,
 } from 'recharts';
 import { loadDailyPricing } from '../utils/dailyPricing';
 
@@ -11,6 +11,7 @@ const DAY = 86400000;
 const daysSince = (d) => (d ? (Date.now() - new Date(d).getTime()) / DAY : Infinity);
 const fmtN = (v, dp = 2) => (v == null ? '—' : Number(v).toFixed(dp));
 const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-ZA', { day: '2-digit', month: 'short', year: '2-digit' }) : '—');
+const govName = (n) => (n || '').replace(/\s+Bond$/, '');
 
 // linear interpolation on a sorted [{x,y}] curve, clamped at the ends
 function interp(curve, x) {
@@ -44,7 +45,14 @@ const RECENCY = [
   { key: 1, label: '1M' }, { key: 3, label: '3M' }, { key: 6, label: '6M' },
   { key: 12, label: '12M' }, { key: 0, label: 'All' },
 ];
+// Y-axis metrics available per coupon type
+const METRICS = {
+  Fixed: [{ key: 'yield', label: 'Yield' }, { key: 'spread', label: 'Spread (bps)' }, { key: 'coupon', label: 'Coupon (%)' }],
+  CPI: [{ key: 'real', label: 'Real yield' }, { key: 'nominal', label: 'Nominal yield' }, { key: 'spread', label: 'Spread (bps)' }, { key: 'coupon', label: 'Coupon (%)' }],
+  Variable: [{ key: 'cury', label: 'Current yield' }, { key: 'margin', label: 'Margin (bps)' }, { key: 'coupon', label: 'Coupon (%)' }],
+};
 const ACCENT = '#38bdf8';
+const GOLD = '#f59e0b';
 
 export default function CorporateBonds({ data, instruments }) {
   const [pricing, setPricing] = useState(null);
@@ -53,7 +61,12 @@ export default function CorporateBonds({ data, instruments }) {
 
   const [typeKey, setTypeKey] = useState('Fixed');
   const [issuer, setIssuer] = useState('All');
+  const [sector, setSector] = useState('All');
+  const [rating, setRating] = useState('All');
+  const [q, setQ] = useState('');
   const [recency, setRecency] = useState(0); // 0 = All
+  const [yMetric, setYMetric] = useState('yield');
+  const [cpi, setCpi] = useState(4.5); // CPI assumption (%) for linker nominal yields
 
   // lazy-load the daily pricing universe when the tab mounts
   useEffect(() => {
@@ -66,6 +79,20 @@ export default function CorporateBonds({ data, instruments }) {
 
   const latest = data?.dataRows?.[data.dataRows.length - 1];
   const asOf = latest?.dateStr;
+
+  // live reference rates for floating-rate notes
+  const refRates = useMemo(() => ({
+    jibar: latest ? num(latest['3m JIBAR']) : null,
+    zaronia: latest ? num(latest['Zaronia']) : null,
+    prime: latest ? num(latest['Prime Interest rate']) : null,
+  }), [latest]);
+  const refFor = (benchmark) => {
+    const b = (benchmark || '').toLowerCase();
+    if (b.includes('jibar')) return { rate: refRates.jibar, label: '3m JIBAR' };
+    if (b.includes('zaronia')) return { rate: refRates.zaronia, label: 'Zaronia' };
+    if (b.includes('prime')) return { rate: refRates.prime, label: 'Prime' };
+    return { rate: null, label: benchmark || '—' };
+  };
 
   // build the SA nominal govt curve + the real-yield (ILB) curve from bond_data
   const { nominalCurve, realCurve } = useMemo(() => {
@@ -81,53 +108,83 @@ export default function CorporateBonds({ data, instruments }) {
         .filter(Boolean)
         .sort((a, b) => a.x - b.x);
     };
-    return {
-      nominalCurve: build(['Government Bonds']),
-      realCurve: build(['Inflation Linked']),
-    };
+    return { nominalCurve: build(['Government Bonds']), realCurve: build(['Inflation Linked']) };
   }, [instruments, latest, asOf]);
 
   const dbType = TYPES.find(t => t.key === typeKey).dbType;
-  const isCurve = typeKey !== 'Variable';
-  const curve = typeKey === 'CPI' ? realCurve : nominalCurve;
-  const yieldLabel = typeKey === 'CPI' ? 'Real yield (%)' : 'Yield (%)';
 
-  // bonds of the selected type
-  const typeBonds = useMemo(
-    () => (pricing?.bonds || []).filter(b => b.type === dbType),
-    [pricing, dbType]
-  );
+  // which govt line (if any) to draw under this type+metric
+  const lineInfo = useMemo(() => {
+    if (typeKey === 'Fixed' && yMetric === 'yield') return { curve: nominalCurve, name: 'SA govt curve' };
+    if (typeKey === 'CPI' && yMetric === 'real') return { curve: realCurve, name: 'SA real-yield curve' };
+    if (typeKey === 'CPI' && yMetric === 'nominal') return { curve: nominalCurve, name: 'SA govt curve (nominal)' };
+    return { curve: null, name: null };
+  }, [typeKey, yMetric, nominalCurve, realCurve]);
+  const showZeroLine = yMetric === 'spread';
 
-  // issuer options for this type
-  const issuers = useMemo(
-    () => [...new Set(typeBonds.map(b => b.issuer).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
-    [typeBonds]
-  );
-  // reset issuer if it isn't in the current type
+  const yAxisLabel = {
+    yield: 'Yield (%)', real: 'Real yield (%)', nominal: 'Nominal yield (%)',
+    spread: 'Spread to govi (bps)', coupon: 'Coupon (%)', cury: 'Current yield (%)', margin: 'Margin over benchmark (bps)',
+  }[yMetric];
+
+  // bonds of the selected type + filter option lists
+  const typeBonds = useMemo(() => (pricing?.bonds || []).filter(b => b.type === dbType), [pricing, dbType]);
+  const issuers = useMemo(() => [...new Set(typeBonds.map(b => b.issuer).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [typeBonds]);
+  const sectors = useMemo(() => [...new Set(typeBonds.map(b => b.sector).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [typeBonds]);
+  const ratings = useMemo(() => [...new Set(typeBonds.map(b => b.rating).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [typeBonds]);
+
+  // reset sub-filters + default the Y metric whenever the coupon type changes
   useEffect(() => {
-    if (issuer !== 'All' && !issuers.includes(issuer)) setIssuer('All');
-  }, [issuers, issuer]);
+    setIssuer('All'); setSector('All'); setRating('All'); setQ('');
+    setYMetric(METRICS[typeKey][0].key);
+  }, [typeKey]);
 
-  // apply issuer + recency filters
+  // apply all filters + compute every per-bond value
   const rows = useMemo(() => {
+    const needle = q.trim().toLowerCase();
     let list = typeBonds;
     if (issuer !== 'All') list = list.filter(b => b.issuer === issuer);
+    if (sector !== 'All') list = list.filter(b => b.sector === sector);
+    if (rating !== 'All') list = list.filter(b => b.rating === rating);
     if (recency) list = list.filter(b => b.last_trade_date && daysSince(b.last_trade_date) <= recency * 30.44);
+    if (needle) list = list.filter(b => `${b.bond_code} ${b.issuer || ''}`.toLowerCase().includes(needle));
+
     return list.map(b => {
       const ttm = num(b.time_to_maturity);
-      const sp = num(b.spread);
-      const gov = isCurve && ttm != null ? interp(curve, ttm) : null;
-      const yld = isCurve && gov != null && sp != null ? gov + sp / 100 : null;
-      return { ...b, ttm, sp, gov, yld };
+      const coupon = num(b.coupon);
+      const sp = num(b.spread);                       // spread to govi (Fixed/CPI)
+      const margin = num(b.spread_to_bmk_asw);        // margin over JIBAR/Zaronia (Variable)
+      const r = { ...b, ttm, coupon, sp, margin };
+
+      if (dbType === 'Fixed') {
+        const gov = ttm != null ? interp(nominalCurve, ttm) : null;
+        r.yld = gov != null && sp != null ? gov + sp / 100 : null;
+        r.yval = yMetric === 'yield' ? r.yld : yMetric === 'spread' ? sp : coupon;
+      } else if (dbType === 'CPI') {
+        const realGov = ttm != null ? interp(realCurve, ttm) : null;
+        r.realYld = realGov != null && sp != null ? realGov + sp / 100 : null;
+        r.nomYld = r.realYld != null ? r.realYld + cpi : null;
+        r.yval = yMetric === 'real' ? r.realYld : yMetric === 'nominal' ? r.nomYld : yMetric === 'spread' ? sp : coupon;
+      } else { // Floating
+        const ref = refFor(b.benchmark);
+        r.refRate = ref.rate; r.refLabel = ref.label;
+        r.curYld = ref.rate != null && margin != null ? ref.rate + margin / 100 : null;
+        r.yval = yMetric === 'cury' ? r.curYld : yMetric === 'margin' ? margin : coupon;
+      }
+      return r;
     }).sort((a, b) => (a.ttm ?? 99) - (b.ttm ?? 99));
-  }, [typeBonds, issuer, recency, isCurve, curve]);
+  }, [typeBonds, issuer, sector, rating, recency, q, dbType, nominalCurve, realCurve, yMetric, cpi, refRates]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const corpPoints = useMemo(
-    () => rows.filter(r => r.ttm != null && r.yld != null).map(r => ({ x: r.ttm, y: r.yld, ...r })),
-    [rows]
-  );
-  const curveData = useMemo(() => curve.map(p => ({ x: p.x, gov: p.y })), [curve]);
+  // single merged data array keyed by maturity — govt points and bond points
+  // share one array so the tooltip matches on real maturity, not a shared index.
+  const chartData = useMemo(() => {
+    const out = [];
+    if (lineInfo.curve) for (const p of lineInfo.curve) out.push({ x: p.x, gov: p.y, kind: 'gov', name: p.name });
+    for (const r of rows) if (r.ttm != null && r.yval != null) out.push({ x: r.ttm, val: r.yval, kind: 'bond', b: r });
+    return out.sort((a, b) => a.x - b.x);
+  }, [lineInfo, rows]);
 
+  const nBonds = chartData.filter(d => d.kind === 'bond').length;
   const spreads = rows.map(r => r.sp).filter(v => v != null);
   const avgSpread = spreads.length ? spreads.reduce((a, v) => a + v, 0) / spreads.length : null;
 
@@ -135,20 +192,43 @@ export default function CorporateBonds({ data, instruments }) {
   if (loading) return <div style={{ color: '#64748b', fontSize: 13, padding: 16 }}>Loading the daily pricing universe…</div>;
   if (err) return <div style={{ color: '#f87171', fontSize: 13, padding: 16 }}>Couldn’t load daily pricing: {err}</div>;
 
-  const CurveTip = ({ active, payload }) => {
+  const Tip = ({ active, payload }) => {
     if (!active || !payload?.length) return null;
-    const p = payload.find(x => x.payload && x.payload.bond_code)?.payload;
-    if (!p) return null;
+    const row = payload.find(p => p.payload)?.payload;
+    if (!row) return null;
+    if (row.kind === 'gov') {
+      return (
+        <div style={{ background: '#0b1220', border: `1px solid ${GOLD}`, borderRadius: 8, padding: '8px 10px', fontSize: 12, color: '#e2e8f0' }}>
+          <div style={{ fontWeight: 700, color: GOLD }}>{govName(row.name)} · SA government</div>
+          <div>Maturity: {fmtN(row.x, 1)}y &nbsp; Yield: <strong>{fmtN(row.gov)}%</strong></div>
+        </div>
+      );
+    }
+    const p = row.b;
     return (
       <div style={{ background: '#0b1220', border: '1px solid #334155', borderRadius: 8, padding: '8px 10px', fontSize: 12, color: '#e2e8f0' }}>
         <div style={{ fontWeight: 700, color: ACCENT }}>{p.bond_code} · {p.issuer}</div>
         <div>Maturity: {fmtN(p.ttm, 1)}y &nbsp; Coupon: {fmtN(p.coupon)}%</div>
-        <div>{yieldLabel.replace(' (%)', '')}: <strong>{fmtN(p.yld)}%</strong> &nbsp; Spread: <strong>{fmtN(p.sp, 0)}bps</strong></div>
+        {dbType === 'Fixed' && <div>Yield: <strong>{fmtN(p.yld)}%</strong> &nbsp; Spread: <strong>{fmtN(p.sp, 0)}bps</strong></div>}
+        {dbType === 'CPI' && <div>Real: <strong>{fmtN(p.realYld)}%</strong> &nbsp; Nominal@{fmtN(cpi, 1)}%: <strong>{fmtN(p.nomYld)}%</strong> &nbsp; Spread: <strong>{fmtN(p.sp, 0)}bps</strong></div>}
+        {dbType === 'Floating' && <div>{p.refLabel} {fmtN(p.refRate)}% + <strong>{fmtN(p.margin, 0)}bps</strong> = <strong>{fmtN(p.curYld)}%</strong></div>}
         <div style={{ color: '#94a3b8' }}>{p.rating || '—'} · {p.sector || '—'}</div>
         <div style={{ color: '#94a3b8' }}>Last traded {fmtDate(p.last_trade_date)}{p.spreadDate && p.spreadDate !== pricing.reportDate ? ` · spread as at ${fmtDate(p.spreadDate)}` : ''}</div>
       </div>
     );
   };
+
+  const btn = (on) => ({ ...selStyle, fontWeight: 700, padding: '7px 11px', background: on ? '#1d4ed8' : '#0b1220', borderColor: on ? '#2563eb' : '#334155', color: on ? '#fff' : '#94a3b8' });
+
+  const chartSubtitle = {
+    yield: 'Fixed-rate bonds on the SA nominal government yield curve — dot height above the line = credit spread',
+    real: 'Inflation-linked bonds on the SA real-yield (I-bond) curve — dot height above the line = credit spread',
+    nominal: `Linkers’ nominal yield (real yield + ${fmtN(cpi, 1)}% CPI assumption) vs the SA nominal government curve`,
+    spread: 'Credit spread to the government curve (bps) by maturity',
+    coupon: 'Coupon (%) by maturity',
+    cury: 'Floating-rate notes’ current all-in yield (reference rate + margin) by maturity',
+    margin: 'Floating-rate margin over JIBAR/Zaronia (bps) by maturity',
+  }[yMetric];
 
   return (
     <div>
@@ -161,23 +241,42 @@ export default function CorporateBonds({ data, instruments }) {
         </div>
         <div style={{ fontSize: 12, color: '#94a3b8', textAlign: 'right' }}>
           <div><span style={{ color: ACCENT, fontWeight: 700 }}>{rows.length}</span> bonds shown</div>
-          {isCurve && avgSpread != null && <div>avg spread <strong style={{ color: '#e2e8f0' }}>{fmtN(avgSpread, 0)}bps</strong></div>}
+          {dbType !== 'Floating' && avgSpread != null && <div>avg spread <strong style={{ color: '#e2e8f0' }}>{fmtN(avgSpread, 0)}bps</strong></div>}
         </div>
       </div>
 
       {/* controls */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'flex-end', marginBottom: 12 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'flex-end', marginBottom: 12 }}>
         <div>
           <span style={lbl}>Coupon type</span>
           <div style={{ display: 'flex', gap: 4 }}>
-            {TYPES.map(t => (
-              <button key={t.key} onClick={() => setTypeKey(t.key)}
-                style={{ ...selStyle, fontWeight: 700, background: typeKey === t.key ? '#1d4ed8' : '#0b1220', borderColor: typeKey === t.key ? '#2563eb' : '#334155', color: typeKey === t.key ? '#fff' : '#94a3b8' }}>
-                {t.label}
-              </button>
-            ))}
+            {TYPES.map(t => <button key={t.key} onClick={() => setTypeKey(t.key)} style={btn(typeKey === t.key)}>{t.label}</button>)}
           </div>
         </div>
+        <div>
+          <span style={lbl}>Y axis</span>
+          <div style={{ display: 'flex', gap: 4 }}>
+            {METRICS[typeKey].map(m => <button key={m.key} onClick={() => setYMetric(m.key)} style={btn(yMetric === m.key)}>{m.label}</button>)}
+          </div>
+        </div>
+        <div>
+          <span style={lbl}>Traded within</span>
+          <div style={{ display: 'flex', gap: 4 }}>
+            {RECENCY.map(r => <button key={r.key} onClick={() => setRecency(r.key)} style={btn(recency === r.key)}>{r.label}</button>)}
+          </div>
+        </div>
+        {typeKey === 'CPI' && (
+          <div>
+            <span style={lbl}>CPI assumption</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <input type="number" step="0.1" value={cpi} onChange={e => setCpi(num(e.target.value) ?? 0)}
+                style={{ ...selStyle, cursor: 'text', width: 72, textAlign: 'right' }} />
+              <span style={{ color: '#64748b', fontSize: 13 }}>%</span>
+            </div>
+          </div>
+        )}
+      </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'flex-end', marginBottom: 14 }}>
         <div>
           <span style={lbl}>Issuer</span>
           <select value={issuer} onChange={e => setIssuer(e.target.value)} style={{ ...selStyle, minWidth: 220 }}>
@@ -186,64 +285,79 @@ export default function CorporateBonds({ data, instruments }) {
           </select>
         </div>
         <div>
-          <span style={lbl}>Traded within</span>
-          <div style={{ display: 'flex', gap: 4 }}>
-            {RECENCY.map(r => (
-              <button key={r.key} onClick={() => setRecency(r.key)}
-                style={{ ...selStyle, fontWeight: 700, padding: '7px 11px', background: recency === r.key ? '#1d4ed8' : '#0b1220', borderColor: recency === r.key ? '#2563eb' : '#334155', color: recency === r.key ? '#fff' : '#94a3b8' }}>
-                {r.label}
-              </button>
-            ))}
-          </div>
+          <span style={lbl}>Sector</span>
+          <select value={sector} onChange={e => setSector(e.target.value)} style={{ ...selStyle, minWidth: 150 }}>
+            <option value="All">All sectors</option>
+            {sectors.map(s => <option key={s} value={s}>{s}</option>)}
+          </select>
         </div>
+        <div>
+          <span style={lbl}>Rating</span>
+          <select value={rating} onChange={e => setRating(e.target.value)} style={{ ...selStyle, minWidth: 130 }}>
+            <option value="All">All ratings</option>
+            {ratings.map(r => <option key={r} value={r}>{r}</option>)}
+          </select>
+        </div>
+        <div>
+          <span style={lbl}>Search code / issuer</span>
+          <input value={q} onChange={e => setQ(e.target.value)} placeholder="e.g. Eskom, TN30…"
+            style={{ ...selStyle, cursor: 'text', minWidth: 180 }} />
+        </div>
+        {(issuer !== 'All' || sector !== 'All' || rating !== 'All' || q || recency) && (
+          <button onClick={() => { setIssuer('All'); setSector('All'); setRating('All'); setQ(''); setRecency(0); }}
+            style={{ ...selStyle, color: '#94a3b8' }}>Clear filters</button>
+        )}
       </div>
 
-      {/* chart (Fixed & CPI) or note (Variable) */}
-      {isCurve ? (
-        <div style={{ ...card, padding: '14px 10px 6px', marginBottom: 14 }}>
-          <div style={{ fontSize: 12, color: '#94a3b8', margin: '0 0 6px 8px' }}>
-            {typeKey === 'CPI' ? 'Inflation-linked bonds on the SA real-yield (I-bond) curve' : 'Fixed-rate bonds on the SA nominal government yield curve'} — dot height above the line = credit spread
-          </div>
-          {corpPoints.length === 0 ? (
-            <div style={{ color: '#64748b', fontSize: 13, padding: 24, textAlign: 'center' }}>No bonds match these filters.</div>
-          ) : (
-            <ResponsiveContainer width="100%" height={420}>
-              <ComposedChart margin={{ top: 8, right: 20, bottom: 28, left: 4 }}>
-                <CartesianGrid stroke="#1e293b" />
-                <XAxis type="number" dataKey="x" name="Maturity" unit="y"
-                  domain={[0, dataMax => Math.ceil(dataMax)]} allowDecimals={false} tickFormatter={v => Math.round(v)}
-                  tick={{ fill: '#94a3b8', fontSize: 11 }} stroke="#334155"
-                  label={{ value: 'Years to maturity', position: 'insideBottom', offset: -16, fill: '#94a3b8', fontSize: 12 }} />
-                <YAxis type="number" tick={{ fill: '#94a3b8', fontSize: 11 }} stroke="#334155"
-                  domain={['auto', 'auto']} tickFormatter={v => v.toFixed(1)}
-                  label={{ value: yieldLabel, angle: -90, position: 'insideLeft', fill: '#94a3b8', fontSize: 12 }} />
-                <Tooltip content={<CurveTip />} />
-                <Legend verticalAlign="top" height={28} wrapperStyle={{ fontSize: 12, color: '#94a3b8' }} />
-                <Line data={curveData} dataKey="gov" name={typeKey === 'CPI' ? 'SA real-yield curve' : 'SA govt curve'}
-                  stroke="#f59e0b" strokeWidth={2} dot={{ r: 2, fill: '#f59e0b' }} isAnimationActive={false} />
-                <Scatter data={corpPoints} dataKey="y" name={`${TYPES.find(t => t.key === typeKey).label} bonds`}
-                  fill={ACCENT} isAnimationActive={false} />
-              </ComposedChart>
-            </ResponsiveContainer>
-          )}
-        </div>
-      ) : (
-        <div style={{ ...card, padding: '12px 14px', marginBottom: 14, fontSize: 12.5, color: '#cbd5e1', lineHeight: 1.6 }}>
-          <strong style={{ color: '#f1f5f9' }}>Variable (floating-rate) notes</strong> reset their coupon off 3-month JIBAR, so they don’t sit on a fixed yield curve — the meaningful number is the margin over JIBAR, not a yield. The list below is filtered by your issuer and trade-recency choices.
-        </div>
-      )}
+      {/* chart */}
+      <div style={{ ...card, padding: '14px 10px 6px', marginBottom: 14 }}>
+        <div style={{ fontSize: 12, color: '#94a3b8', margin: '0 0 6px 8px' }}>{chartSubtitle}</div>
+        {nBonds === 0 ? (
+          <div style={{ color: '#64748b', fontSize: 13, padding: 24, textAlign: 'center' }}>No bonds match these filters.</div>
+        ) : (
+          <ResponsiveContainer width="100%" height={420}>
+            <ComposedChart data={chartData} margin={{ top: 8, right: 20, bottom: 28, left: 4 }}>
+              <CartesianGrid stroke="#1e293b" />
+              <XAxis type="number" dataKey="x" name="Maturity" unit="y"
+                domain={[0, dataMax => Math.ceil(dataMax)]} allowDecimals={false} tickFormatter={v => Math.round(v)}
+                tick={{ fill: '#94a3b8', fontSize: 11 }} stroke="#334155"
+                label={{ value: 'Years to maturity', position: 'insideBottom', offset: -16, fill: '#94a3b8', fontSize: 12 }} />
+              <YAxis type="number" tick={{ fill: '#94a3b8', fontSize: 11 }} stroke="#334155"
+                domain={['auto', 'auto']} tickFormatter={v => (yMetric === 'spread' || yMetric === 'margin' ? Math.round(v) : v.toFixed(1))}
+                label={{ value: yAxisLabel, angle: -90, position: 'insideLeft', fill: '#94a3b8', fontSize: 12 }} />
+              <Tooltip content={<Tip />} />
+              <Legend verticalAlign="top" height={28} wrapperStyle={{ fontSize: 12, color: '#94a3b8' }} />
+              {showZeroLine && <ReferenceLine y={0} stroke={GOLD} strokeDasharray="4 4" label={{ value: 'govt', fill: GOLD, fontSize: 11, position: 'right' }} />}
+              {lineInfo.curve && <Line dataKey="gov" name={lineInfo.name}
+                stroke={GOLD} strokeWidth={2} connectNulls dot={{ r: 2.5, fill: GOLD }} isAnimationActive={false} />}
+              <Scatter dataKey="val" name={`${TYPES.find(t => t.key === typeKey).label} bonds`} fill={ACCENT} isAnimationActive={false} />
+            </ComposedChart>
+          </ResponsiveContainer>
+        )}
+      </div>
 
       {/* detail table */}
       <div style={{ ...card, overflowX: 'auto' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 820 }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 860 }}>
           <thead>
             <tr>
               <th style={{ ...th, textAlign: 'left' }}>Code</th>
               <th style={{ ...th, textAlign: 'left' }}>Issuer</th>
               <th style={{ ...th, textAlign: 'right' }}>Maturity (y)</th>
               <th style={{ ...th, textAlign: 'right' }}>Coupon</th>
-              <th style={{ ...th, textAlign: 'right' }}>Spread</th>
-              {isCurve && <th style={{ ...th, textAlign: 'right' }}>{typeKey === 'CPI' ? 'Real yield' : 'Yield'}</th>}
+              {dbType === 'Floating' ? (
+                <>
+                  <th style={{ ...th, textAlign: 'left' }}>Benchmark</th>
+                  <th style={{ ...th, textAlign: 'right' }}>Margin</th>
+                  <th style={{ ...th, textAlign: 'right' }}>Current yield</th>
+                </>
+              ) : (
+                <>
+                  <th style={{ ...th, textAlign: 'right' }}>Spread</th>
+                  <th style={{ ...th, textAlign: 'right' }}>{dbType === 'CPI' ? 'Real yield' : 'Yield'}</th>
+                  {dbType === 'CPI' && <th style={{ ...th, textAlign: 'right' }}>Nominal</th>}
+                </>
+              )}
               <th style={{ ...th, textAlign: 'left' }}>Rating</th>
               <th style={{ ...th, textAlign: 'left' }}>Sector</th>
               <th style={{ ...th, textAlign: 'left' }}>Last traded</th>
@@ -251,18 +365,29 @@ export default function CorporateBonds({ data, instruments }) {
           </thead>
           <tbody>
             {rows.length === 0 ? (
-              <tr><td style={td({ color: '#64748b' })} colSpan={isCurve ? 9 : 8}>No bonds match these filters.</td></tr>
+              <tr><td style={td({ color: '#64748b' })} colSpan={11}>No bonds match these filters.</td></tr>
             ) : rows.map(r => (
               <tr key={r.bond_code}>
                 <td style={td({ fontWeight: 700, color: ACCENT })}>{r.bond_code}</td>
                 <td style={td({ color: '#cbd5e1' })}>{r.issuer || '—'}{r.features && r.features !== '-' && <span style={{ color: '#64748b', fontSize: 11 }}> · {r.features}</span>}</td>
                 <td style={td({ textAlign: 'right' })}>{fmtN(r.ttm, 1)}</td>
                 <td style={td({ textAlign: 'right' })}>{fmtN(r.coupon)}%</td>
-                <td style={td({ textAlign: 'right', color: r.sp != null ? '#e2e8f0' : '#475569' })}>{r.sp != null ? `${fmtN(r.sp, 0)}bps` : '—'}</td>
-                {isCurve && <td style={td({ textAlign: 'right', fontWeight: 700, color: r.yld != null ? '#4ade80' : '#475569' })}>{r.yld != null ? `${fmtN(r.yld)}%` : '—'}</td>}
+                {dbType === 'Floating' ? (
+                  <>
+                    <td style={td({ color: '#94a3b8', fontSize: 12 })}>{r.refLabel}</td>
+                    <td style={td({ textAlign: 'right', color: r.margin != null ? '#e2e8f0' : '#475569' })}>{r.margin != null ? `${fmtN(r.margin, 0)}bps` : '—'}</td>
+                    <td style={td({ textAlign: 'right', fontWeight: 700, color: r.curYld != null ? '#4ade80' : '#475569' })}>{r.curYld != null ? `${fmtN(r.curYld)}%` : '—'}</td>
+                  </>
+                ) : (
+                  <>
+                    <td style={td({ textAlign: 'right', color: r.sp != null ? '#e2e8f0' : '#475569' })}>{r.sp != null ? `${fmtN(r.sp, 0)}bps` : '—'}</td>
+                    <td style={td({ textAlign: 'right', fontWeight: 700, color: (dbType === 'CPI' ? r.realYld : r.yld) != null ? '#4ade80' : '#475569' })}>{(dbType === 'CPI' ? r.realYld : r.yld) != null ? `${fmtN(dbType === 'CPI' ? r.realYld : r.yld)}%` : '—'}</td>
+                    {dbType === 'CPI' && <td style={td({ textAlign: 'right', fontWeight: 700, color: r.nomYld != null ? '#38bdf8' : '#475569' })}>{r.nomYld != null ? `${fmtN(r.nomYld)}%` : '—'}</td>}
+                  </>
+                )}
                 <td style={td({ color: '#94a3b8', fontSize: 12 })}>{r.rating || '—'}</td>
                 <td style={td({ color: '#94a3b8', fontSize: 12 })}>{r.sector || '—'}</td>
-                <td style={td({ color: daysSince(r.last_trade_date) > 92 ? '#f59e0b' : '#94a3b8', fontSize: 12 })} title={daysSince(r.last_trade_date) > 92 ? 'Not traded in the last 3 months — price/spread may be stale' : ''}>{fmtDate(r.last_trade_date)}</td>
+                <td style={td({ color: daysSince(r.last_trade_date) > 92 ? GOLD : '#94a3b8', fontSize: 12 })} title={daysSince(r.last_trade_date) > 92 ? 'Not traded in the last 3 months — price/spread may be stale' : ''}>{fmtDate(r.last_trade_date)}</td>
               </tr>
             ))}
           </tbody>
@@ -270,7 +395,14 @@ export default function CorporateBonds({ data, instruments }) {
       </div>
 
       <p style={{ fontSize: 11, color: '#64748b', marginTop: 10, lineHeight: 1.5 }}>
-        <strong style={{ color: '#94a3b8' }}>How the yield is built.</strong> Standard Bank quotes each bond as a <strong>spread to govi</strong> (bps over the government curve). A fixed bond’s yield here = the SA {typeKey === 'CPI' ? 'real-yield' : 'nominal'} curve at that maturity (from Bloomberg R-bond{typeKey === 'CPI' ? '/I-bond' : ''} yields) + its spread, so the dots sit above the government line by exactly their credit spread. Spreads only update on days a bond trades, so an untraded bond carries its <strong>last observed spread</strong> forward; the “last traded” date (amber if &gt;3 months) tells you how fresh it is.
+        {dbType === 'Floating' ? (
+          <><strong style={{ color: '#94a3b8' }}>Current yield (floaters).</strong> = the live reference rate (3m JIBAR {fmtN(refRates.jibar)}%, Zaronia {fmtN(refRates.zaronia)}%, or Prime {fmtN(refRates.prime)}%) + the bond’s current <strong>margin</strong> over that benchmark (Standard Bank’s spread-to-benchmark). The quoted coupon reflects the rate at the last reset, so it differs from today’s current yield.</>
+        ) : dbType === 'CPI' ? (
+          <><strong style={{ color: '#94a3b8' }}>Nominal yield (linkers).</strong> = real yield + your <strong>CPI assumption</strong> ({fmtN(cpi, 1)}%). Real yield = the SA real-yield (I-bond) curve at that maturity + the bond’s spread to govi. Change the CPI box to re-price every linker and compare them to the nominal government curve.</>
+        ) : (
+          <><strong style={{ color: '#94a3b8' }}>How the yield is built.</strong> Standard Bank quotes each bond as a <strong>spread to govi</strong> (bps over the government curve). Yield here = the SA nominal curve at that maturity (Bloomberg R-bond yields) + its spread, so dots sit above the government line by exactly their credit spread.</>
+        )}
+        {' '}Spreads/margins only update on days a bond trades, so an untraded bond carries its <strong>last observed</strong> value forward; the “last traded” date (amber if &gt;3 months) shows how fresh it is.
       </p>
     </div>
   );

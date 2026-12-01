@@ -22,7 +22,7 @@ export async function loadDailyPricing() {
   for (let from = 0; ; from += PS) {
     const { data, error } = await supabase
       .from('daily_pricing')
-      .select('bond_code,issuer,type,features,coupon,maturity_date,time_to_maturity,benchmark,spread_to_govi,spread_at_issue,rating,sector,sub_sector,guarantor,last_trade_date,nominal_traded,no_of_trades,amount_outstanding')
+      .select('bond_code,issuer,type,features,coupon,maturity_date,time_to_maturity,benchmark,spread_to_govi,spread_to_bmk_asw,spread_at_issue,rating,sector,sub_sector,guarantor,last_trade_date,nominal_traded,no_of_trades,amount_outstanding')
       .eq('report_date', reportDate)
       .range(from, from + PS - 1);
     if (error) throw error;
