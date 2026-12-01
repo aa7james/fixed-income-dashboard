@@ -12,6 +12,10 @@ const daysSince = (d) => (d ? (Date.now() - new Date(d).getTime()) / DAY : Infin
 const fmtN = (v, dp = 2) => (v == null ? '—' : Number(v).toFixed(dp));
 const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-ZA', { day: '2-digit', month: 'short', year: '2-digit' }) : '—');
 const govName = (n) => (n || '').replace(/\s+Bond$/, '');
+const dash = (v) => (v == null || v === '' || v === '-') ? '—' : v;
+const fmtAmt = (bn) => (bn == null ? '—' : bn >= 1 ? `R${bn.toFixed(1)}bn` : `R${Math.round(bn * 1000)}m`); // amount_outstanding is in R billions
+const fmtTraded = (m) => (m == null || m === 0 ? '—' : `R${Math.round(m)}m`); // nominal_traded is in R millions
+const bps = (v) => (v == null ? '—' : `${fmtN(v, 0)}bps`);
 
 // linear interpolation on a sorted [{x,y}] curve, clamped at the ends
 function interp(curve, x) {
@@ -212,6 +216,7 @@ export default function CorporateBonds({ data, instruments }) {
         {dbType === 'Fixed' && <div>Yield: <strong>{fmtN(p.yld)}%</strong> &nbsp; Spread: <strong>{fmtN(p.sp, 0)}bps</strong></div>}
         {dbType === 'CPI' && <div>Real: <strong>{fmtN(p.realYld)}%</strong> &nbsp; Nominal@{fmtN(cpi, 1)}%: <strong>{fmtN(p.nomYld)}%</strong> &nbsp; Spread: <strong>{fmtN(p.sp, 0)}bps</strong></div>}
         {dbType === 'Floating' && <div>{p.refLabel} {fmtN(p.refRate)}% + <strong>{fmtN(p.margin, 0)}bps</strong> = <strong>{fmtN(p.curYld)}%</strong></div>}
+        {dbType !== 'Floating' && p.benchmark && <div style={{ color: '#94a3b8' }}>Spread to govi curve · nearest bond {dash(p.benchmark)}</div>}
         <div style={{ color: '#94a3b8' }}>{p.rating || '—'} · {p.sector || '—'}</div>
         <div style={{ color: '#94a3b8' }}>Last traded {fmtDate(p.last_trade_date)}{p.spreadDate && p.spreadDate !== pricing.reportDate ? ` · spread as at ${fmtDate(p.spreadDate)}` : ''}</div>
       </div>
@@ -229,6 +234,38 @@ export default function CorporateBonds({ data, instruments }) {
     cury: 'Floating-rate notes’ current all-in yield (reference rate + margin) by maturity',
     margin: 'Floating-rate margin over JIBAR/Zaronia (bps) by maturity',
   }[yMetric];
+
+  // Full column set — everything we have from the Standard Bank sheet. `t` is
+  // which coupon types show the column ('all', or a list of dbTypes).
+  const COLS = [
+    { k: 'code', label: 'Code', align: 'left', t: 'all', cell: r => <span style={{ fontWeight: 700, color: ACCENT }}>{r.bond_code}</span> },
+    { k: 'issuer', label: 'Issuer', align: 'left', t: 'all', cell: r => <span style={{ color: '#cbd5e1' }}>{dash(r.issuer)}</span> },
+    { k: 'seniority', label: 'Seniority', align: 'left', t: 'all', cell: r => dash(r.features) },
+    { k: 'sector', label: 'Sector', align: 'left', t: 'all', cell: r => dash(r.sector) },
+    { k: 'subsec', label: 'Sub-sector', align: 'left', t: 'all', cell: r => dash(r.sub_sector) },
+    { k: 'guar', label: 'Guarantor', align: 'left', t: 'all', cell: r => dash(r.guarantor) },
+    { k: 'rating', label: 'Rating', align: 'left', t: 'all', cell: r => dash(r.rating) },
+    { k: 'esg', label: 'ESG', align: 'left', t: 'all', cell: r => dash(r.esg) },
+    { k: 'coupon', label: 'Coupon', align: 'right', t: 'all', cell: r => `${fmtN(r.coupon)}%` },
+    { k: 'bmk', label: 'Benchmark', align: 'left', t: 'all', cell: r => dash(r.benchmark) },
+    { k: 'ttm', label: 'Maturity (y)', align: 'right', t: 'all', cell: r => fmtN(r.ttm, 1) },
+    { k: 'issued', label: 'Issued', align: 'left', t: 'all', cell: r => fmtDate(r.issue_date) },
+    { k: 'matures', label: 'Matures', align: 'left', t: 'all', cell: r => fmtDate(r.maturity_date) },
+    { k: 'sgovi', label: 'Spread→govi', align: 'right', t: ['Fixed', 'CPI'], cell: r => bps(r.sp) },
+    { k: 'sprior', label: 'Prior spread', align: 'right', t: ['Fixed', 'CPI'], cell: r => bps(num(r.spread_to_govi_prior)) },
+    { k: 'sissue', label: 'Spread @ issue', align: 'right', t: 'all', cell: r => bps(num(r.spread_at_issue)) },
+    { k: 'sasw', label: 'Bmk/ASW spread', align: 'right', t: 'all', cell: r => bps(num(r.spread_to_bmk_asw)) },
+    { k: 'yield', label: 'Yield', align: 'right', t: ['Fixed'], cell: r => r.yld != null ? <strong style={{ color: '#4ade80' }}>{fmtN(r.yld)}%</strong> : '—' },
+    { k: 'real', label: 'Real yield', align: 'right', t: ['CPI'], cell: r => r.realYld != null ? <strong style={{ color: '#4ade80' }}>{fmtN(r.realYld)}%</strong> : '—' },
+    { k: 'nom', label: 'Nominal yield', align: 'right', t: ['CPI'], cell: r => r.nomYld != null ? <strong style={{ color: '#38bdf8' }}>{fmtN(r.nomYld)}%</strong> : '—' },
+    { k: 'cury', label: 'Current yield', align: 'right', t: ['Floating'], cell: r => r.curYld != null ? <strong style={{ color: '#4ade80' }}>{fmtN(r.curYld)}%</strong> : '—' },
+    { k: 'mtm', label: 'MTM %', align: 'right', t: 'all', cell: r => fmtN(num(r.mtm_pct)) },
+    { k: 'amt', label: 'In issue', align: 'right', t: 'all', cell: r => fmtAmt(num(r.amount_outstanding)) },
+    { k: 'traded', label: 'Traded (day)', align: 'right', t: 'all', cell: r => fmtTraded(num(r.nominal_traded)) },
+    { k: 'ntr', label: '# trades', align: 'right', t: 'all', cell: r => (r.no_of_trades != null ? fmtN(r.no_of_trades, 0) : '—') },
+    { k: 'ltd', label: 'Last traded', align: 'left', t: 'all', cell: r => <span style={{ color: daysSince(r.last_trade_date) > 92 ? GOLD : '#94a3b8' }}>{fmtDate(r.last_trade_date)}</span> },
+  ];
+  const cols = COLS.filter(c => c.t === 'all' || c.t.includes(dbType));
 
   return (
     <div>
@@ -336,58 +373,18 @@ export default function CorporateBonds({ data, instruments }) {
         )}
       </div>
 
-      {/* detail table */}
+      {/* detail table — every field from the sheet; scroll sideways */}
       <div style={{ ...card, overflowX: 'auto' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 860 }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 1500 }}>
           <thead>
-            <tr>
-              <th style={{ ...th, textAlign: 'left' }}>Code</th>
-              <th style={{ ...th, textAlign: 'left' }}>Issuer</th>
-              <th style={{ ...th, textAlign: 'right' }}>Maturity (y)</th>
-              <th style={{ ...th, textAlign: 'right' }}>Coupon</th>
-              {dbType === 'Floating' ? (
-                <>
-                  <th style={{ ...th, textAlign: 'left' }}>Benchmark</th>
-                  <th style={{ ...th, textAlign: 'right' }}>Margin</th>
-                  <th style={{ ...th, textAlign: 'right' }}>Current yield</th>
-                </>
-              ) : (
-                <>
-                  <th style={{ ...th, textAlign: 'right' }}>Spread</th>
-                  <th style={{ ...th, textAlign: 'right' }}>{dbType === 'CPI' ? 'Real yield' : 'Yield'}</th>
-                  {dbType === 'CPI' && <th style={{ ...th, textAlign: 'right' }}>Nominal</th>}
-                </>
-              )}
-              <th style={{ ...th, textAlign: 'left' }}>Rating</th>
-              <th style={{ ...th, textAlign: 'left' }}>Sector</th>
-              <th style={{ ...th, textAlign: 'left' }}>Last traded</th>
-            </tr>
+            <tr>{cols.map(c => <th key={c.k} style={{ ...th, textAlign: c.align }}>{c.label}</th>)}</tr>
           </thead>
           <tbody>
             {rows.length === 0 ? (
-              <tr><td style={td({ color: '#64748b' })} colSpan={11}>No bonds match these filters.</td></tr>
+              <tr><td style={td({ color: '#64748b' })} colSpan={cols.length}>No bonds match these filters.</td></tr>
             ) : rows.map(r => (
               <tr key={r.bond_code}>
-                <td style={td({ fontWeight: 700, color: ACCENT })}>{r.bond_code}</td>
-                <td style={td({ color: '#cbd5e1' })}>{r.issuer || '—'}{r.features && r.features !== '-' && <span style={{ color: '#64748b', fontSize: 11 }}> · {r.features}</span>}</td>
-                <td style={td({ textAlign: 'right' })}>{fmtN(r.ttm, 1)}</td>
-                <td style={td({ textAlign: 'right' })}>{fmtN(r.coupon)}%</td>
-                {dbType === 'Floating' ? (
-                  <>
-                    <td style={td({ color: '#94a3b8', fontSize: 12 })}>{r.refLabel}</td>
-                    <td style={td({ textAlign: 'right', color: r.margin != null ? '#e2e8f0' : '#475569' })}>{r.margin != null ? `${fmtN(r.margin, 0)}bps` : '—'}</td>
-                    <td style={td({ textAlign: 'right', fontWeight: 700, color: r.curYld != null ? '#4ade80' : '#475569' })}>{r.curYld != null ? `${fmtN(r.curYld)}%` : '—'}</td>
-                  </>
-                ) : (
-                  <>
-                    <td style={td({ textAlign: 'right', color: r.sp != null ? '#e2e8f0' : '#475569' })}>{r.sp != null ? `${fmtN(r.sp, 0)}bps` : '—'}</td>
-                    <td style={td({ textAlign: 'right', fontWeight: 700, color: (dbType === 'CPI' ? r.realYld : r.yld) != null ? '#4ade80' : '#475569' })}>{(dbType === 'CPI' ? r.realYld : r.yld) != null ? `${fmtN(dbType === 'CPI' ? r.realYld : r.yld)}%` : '—'}</td>
-                    {dbType === 'CPI' && <td style={td({ textAlign: 'right', fontWeight: 700, color: r.nomYld != null ? '#38bdf8' : '#475569' })}>{r.nomYld != null ? `${fmtN(r.nomYld)}%` : '—'}</td>}
-                  </>
-                )}
-                <td style={td({ color: '#94a3b8', fontSize: 12 })}>{r.rating || '—'}</td>
-                <td style={td({ color: '#94a3b8', fontSize: 12 })}>{r.sector || '—'}</td>
-                <td style={td({ color: daysSince(r.last_trade_date) > 92 ? GOLD : '#94a3b8', fontSize: 12 })} title={daysSince(r.last_trade_date) > 92 ? 'Not traded in the last 3 months — price/spread may be stale' : ''}>{fmtDate(r.last_trade_date)}</td>
+                {cols.map(c => <td key={c.k} style={td({ textAlign: c.align, fontSize: 12.5, whiteSpace: 'nowrap' })}>{c.cell(r)}</td>)}
               </tr>
             ))}
           </tbody>
@@ -402,7 +399,7 @@ export default function CorporateBonds({ data, instruments }) {
         ) : (
           <><strong style={{ color: '#94a3b8' }}>How the yield is built.</strong> Standard Bank quotes each bond as a <strong>spread to govi</strong> (bps over the government curve). Yield here = the SA nominal curve at that maturity (Bloomberg R-bond yields) + its spread, so dots sit above the government line by exactly their credit spread.</>
         )}
-        {' '}Spreads/margins only update on days a bond trades, so an untraded bond carries its <strong>last observed</strong> value forward; the “last traded” date (amber if &gt;3 months) shows how fresh it is.
+        {' '}<strong style={{ color: '#94a3b8' }}>Spread→govi</strong> is over the government curve at the bond’s maturity; <strong style={{ color: '#94a3b8' }}>Benchmark</strong> is the nearest reference R-bond SB tags it to (the spread isn’t quoted off that single bond). <strong style={{ color: '#94a3b8' }}>In issue</strong> = amount outstanding (Rbn); <strong style={{ color: '#94a3b8' }}>Traded</strong> = nominal traded on the report day (Rm). Spreads/margins only update on days a bond trades, so an untraded bond carries its <strong>last observed</strong> value forward; the “last traded” date (amber if &gt;3 months) shows how fresh it is.
       </p>
     </div>
   );
