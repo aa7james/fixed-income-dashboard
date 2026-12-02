@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ComposedChart, Line, Scatter, XAxis, YAxis, CartesianGrid,
   ResponsiveContainer, Legend, ReferenceLine,
@@ -66,7 +66,9 @@ export default function CorporateBonds({ data, instruments }) {
   const [typeKey, setTypeKey] = useState('Fixed');
   const [issuer, setIssuer] = useState('All');
   const [sector, setSector] = useState('All');
-  const [rating, setRating] = useState('All');
+  const [ratingSel, setRatingSel] = useState([]); // selected ratings; empty = all
+  const [ratingOpen, setRatingOpen] = useState(false);
+  const ratingRef = useRef(null);
   const [q, setQ] = useState('');
   const [recency, setRecency] = useState(0); // 0 = All
   const [yMetric, setYMetric] = useState('yield');
@@ -139,9 +141,18 @@ export default function CorporateBonds({ data, instruments }) {
 
   // reset sub-filters + default the Y metric whenever the coupon type changes
   useEffect(() => {
-    setIssuer('All'); setSector('All'); setRating('All'); setQ('');
+    setIssuer('All'); setSector('All'); setRatingSel([]); setQ('');
     setYMetric(METRICS[typeKey][0].key);
   }, [typeKey]);
+
+  // close the rating multi-select when clicking outside it
+  useEffect(() => {
+    if (!ratingOpen) return;
+    const onDoc = (e) => { if (ratingRef.current && !ratingRef.current.contains(e.target)) setRatingOpen(false); };
+    document.addEventListener('mousedown', onDoc);
+    return () => document.removeEventListener('mousedown', onDoc);
+  }, [ratingOpen]);
+  const toggleRating = (r) => setRatingSel(prev => prev.includes(r) ? prev.filter(x => x !== r) : [...prev, r]);
 
   // apply all filters + compute every per-bond value
   const rows = useMemo(() => {
@@ -149,7 +160,7 @@ export default function CorporateBonds({ data, instruments }) {
     let list = typeBonds;
     if (issuer !== 'All') list = list.filter(b => b.issuer === issuer);
     if (sector !== 'All') list = list.filter(b => b.sector === sector);
-    if (rating !== 'All') list = list.filter(b => b.rating === rating);
+    if (ratingSel.length) list = list.filter(b => ratingSel.includes(b.rating));
     if (recency) list = list.filter(b => b.last_trade_date && daysSince(b.last_trade_date) <= recency * 30.44);
     if (needle) list = list.filter(b => `${b.bond_code} ${b.issuer || ''}`.toLowerCase().includes(needle));
 
@@ -177,7 +188,7 @@ export default function CorporateBonds({ data, instruments }) {
       }
       return r;
     }).sort((a, b) => (a.ttm ?? 99) - (b.ttm ?? 99));
-  }, [typeBonds, issuer, sector, rating, recency, q, dbType, nominalCurve, realCurve, yMetric, cpi, refRates]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [typeBonds, issuer, sector, ratingSel, recency, q, dbType, nominalCurve, realCurve, yMetric, cpi, refRates]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // single merged data array keyed by maturity — govt points and bond points
   // share one array so the tooltip matches on real maturity, not a shared index.
@@ -349,20 +360,40 @@ export default function CorporateBonds({ data, instruments }) {
             {sectors.map(s => <option key={s} value={s}>{s}</option>)}
           </select>
         </div>
-        <div>
+        <div ref={ratingRef} style={{ position: 'relative' }}>
           <span style={lbl}>Rating</span>
-          <select value={rating} onChange={e => setRating(e.target.value)} style={{ ...selStyle, minWidth: 130 }}>
-            <option value="All">All ratings</option>
-            {ratings.map(r => <option key={r} value={r}>{r}</option>)}
-          </select>
+          <button onClick={() => setRatingOpen(o => !o)} style={{ ...selStyle, minWidth: 150, textAlign: 'left', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span>{ratingSel.length === 0 ? 'All ratings' : ratingSel.length === 1 ? ratingSel[0] : `${ratingSel.length} ratings`}</span>
+            <span style={{ color: '#64748b', fontSize: 11 }}>▾</span>
+          </button>
+          {ratingOpen && (
+            <div style={{ position: 'absolute', zIndex: 20, top: '100%', left: 0, marginTop: 4, minWidth: 180, maxHeight: 320, overflowY: 'auto',
+              background: '#0b1220', border: '1px solid #334155', borderRadius: 8, padding: 4, boxShadow: '0 8px 22px rgba(0,0,0,.5)' }}>
+              <div onClick={() => setRatingSel([])}
+                style={{ padding: '6px 10px', fontSize: 13, borderRadius: 6, cursor: 'pointer', color: ratingSel.length === 0 ? '#fff' : '#94a3b8', background: ratingSel.length === 0 ? '#1d4ed8' : 'transparent' }}>
+                All ratings
+              </div>
+              <div style={{ height: 1, background: '#1e293b', margin: '4px 0' }} />
+              {ratings.map(r => {
+                const on = ratingSel.includes(r);
+                return (
+                  <div key={r} onClick={() => toggleRating(r)}
+                    style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', fontSize: 13, borderRadius: 6, cursor: 'pointer', color: on ? '#e2e8f0' : '#94a3b8', background: on ? '#172554' : 'transparent' }}>
+                    <span style={{ width: 15, height: 15, borderRadius: 4, border: `1px solid ${on ? '#3b82f6' : '#475569'}`, background: on ? '#2563eb' : 'transparent', color: '#fff', fontSize: 11, lineHeight: '14px', textAlign: 'center' }}>{on ? '✓' : ''}</span>
+                    {r}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
         <div>
           <span style={lbl}>Search code / issuer</span>
           <input value={q} onChange={e => setQ(e.target.value)} placeholder="e.g. Eskom, TN30…"
             style={{ ...selStyle, cursor: 'text', minWidth: 180 }} />
         </div>
-        {(issuer !== 'All' || sector !== 'All' || rating !== 'All' || q || recency) && (
-          <button onClick={() => { setIssuer('All'); setSector('All'); setRating('All'); setQ(''); setRecency(0); }}
+        {(issuer !== 'All' || sector !== 'All' || ratingSel.length || q || recency) && (
+          <button onClick={() => { setIssuer('All'); setSector('All'); setRatingSel([]); setQ(''); setRecency(0); }}
             style={{ ...selStyle, color: '#94a3b8' }}>Clear filters</button>
         )}
       </div>
