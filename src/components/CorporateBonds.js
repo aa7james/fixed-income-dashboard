@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  ComposedChart, Line, Scatter, XAxis, YAxis, CartesianGrid, Tooltip,
+  ComposedChart, Line, Scatter, XAxis, YAxis, CartesianGrid,
   ResponsiveContainer, Legend, ReferenceLine,
 } from 'recharts';
 import { loadDailyPricing } from '../utils/dailyPricing';
@@ -188,6 +188,7 @@ export default function CorporateBonds({ data, instruments }) {
     return out.sort((a, b) => a.x - b.x);
   }, [lineInfo, rows]);
 
+  const [hover, setHover] = useState(null); // hovered chart point: {cx, cy, kind, ...}
   const nBonds = chartData.filter(d => d.kind === 'bond').length;
   const spreads = rows.map(r => r.sp).filter(v => v != null);
   const avgSpread = spreads.length ? spreads.reduce((a, v) => a + v, 0) / spreads.length : null;
@@ -196,21 +197,19 @@ export default function CorporateBonds({ data, instruments }) {
   if (loading) return <div style={{ color: '#64748b', fontSize: 13, padding: 16 }}>Loading the daily pricing universe…</div>;
   if (err) return <div style={{ color: '#f87171', fontSize: 13, padding: 16 }}>Couldn’t load daily pricing: {err}</div>;
 
-  const Tip = ({ active, payload }) => {
-    if (!active || !payload?.length) return null;
-    const row = payload.find(p => p.payload)?.payload;
-    if (!row) return null;
-    if (row.kind === 'gov') {
+  // Tooltip body for a hovered point (gov-curve point or a bond dot).
+  const renderTip = (h) => {
+    if (h.kind === 'gov') {
       return (
-        <div style={{ background: '#0b1220', border: `1px solid ${GOLD}`, borderRadius: 8, padding: '8px 10px', fontSize: 12, color: '#e2e8f0' }}>
-          <div style={{ fontWeight: 700, color: GOLD }}>{govName(row.name)} · SA government</div>
-          <div>Maturity: {fmtN(row.x, 1)}y &nbsp; Yield: <strong>{fmtN(row.gov)}%</strong></div>
+        <div style={{ background: '#0b1220', border: `1px solid ${GOLD}`, borderRadius: 8, padding: '8px 10px', fontSize: 12, color: '#e2e8f0', boxShadow: '0 4px 14px rgba(0,0,0,.45)' }}>
+          <div style={{ fontWeight: 700, color: GOLD }}>{govName(h.name)} · SA government</div>
+          <div>Maturity: {fmtN(h.x, 1)}y &nbsp; Yield: <strong>{fmtN(h.gov)}%</strong></div>
         </div>
       );
     }
-    const p = row.b;
+    const p = h.b;
     return (
-      <div style={{ background: '#0b1220', border: '1px solid #334155', borderRadius: 8, padding: '8px 10px', fontSize: 12, color: '#e2e8f0' }}>
+      <div style={{ background: '#0b1220', border: '1px solid #334155', borderRadius: 8, padding: '8px 10px', fontSize: 12, color: '#e2e8f0', boxShadow: '0 4px 14px rgba(0,0,0,.45)' }}>
         <div style={{ fontWeight: 700, color: ACCENT }}>{p.bond_code} · {p.issuer}</div>
         <div>Maturity: {fmtN(p.ttm, 1)}y &nbsp; Coupon: {fmtN(p.coupon)}%</div>
         {dbType === 'Fixed' && <div>Yield: <strong>{fmtN(p.yld)}%</strong> &nbsp; Spread: <strong>{fmtN(p.sp, 0)}bps</strong></div>}
@@ -220,6 +219,30 @@ export default function CorporateBonds({ data, instruments }) {
         <div style={{ color: '#94a3b8' }}>{p.rating || '—'} · {p.sector || '—'}</div>
         <div style={{ color: '#94a3b8' }}>Last traded {fmtDate(p.last_trade_date)}{p.spreadDate && p.spreadDate !== pricing.reportDate ? ` · spread as at ${fmtDate(p.spreadDate)}` : ''}</div>
       </div>
+    );
+  };
+
+  // Custom dots with a generous invisible hit-circle so hovering registers in 2D
+  // (up/down too), not just by nearest x. clear() only nulls if this same dot is still active.
+  const clearHover = (cx, cy) => setHover(h => (h && h.cx === cx && h.cy === cy) ? null : h);
+  const BondDot = ({ cx, cy, payload, fill }) => {
+    if (cx == null || cy == null || !payload || payload.val == null) return null;
+    return (
+      <g>
+        <circle cx={cx} cy={cy} r={10} fill="transparent" style={{ pointerEvents: 'all', cursor: 'pointer' }}
+          onMouseEnter={() => setHover({ cx, cy, kind: 'bond', b: payload.b })} onMouseLeave={() => clearHover(cx, cy)} />
+        <circle cx={cx} cy={cy} r={hover && hover.b === payload.b ? 6 : 4} fill={fill} stroke={hover && hover.b === payload.b ? '#fff' : 'none'} strokeWidth={1} />
+      </g>
+    );
+  };
+  const GovDot = ({ cx, cy, payload }) => {
+    if (cx == null || cy == null || !payload || payload.gov == null) return null;
+    return (
+      <g>
+        <circle cx={cx} cy={cy} r={9} fill="transparent" style={{ pointerEvents: 'all', cursor: 'pointer' }}
+          onMouseEnter={() => setHover({ cx, cy, kind: 'gov', name: payload.name, x: payload.x, gov: payload.gov })} onMouseLeave={() => clearHover(cx, cy)} />
+        <circle cx={cx} cy={cy} r={2.5} fill={GOLD} />
+      </g>
     );
   };
 
@@ -350,24 +373,32 @@ export default function CorporateBonds({ data, instruments }) {
         {nBonds === 0 ? (
           <div style={{ color: '#64748b', fontSize: 13, padding: 24, textAlign: 'center' }}>No bonds match these filters.</div>
         ) : (
-          <ResponsiveContainer width="100%" height={420}>
-            <ComposedChart data={chartData} margin={{ top: 8, right: 20, bottom: 28, left: 4 }}>
-              <CartesianGrid stroke="#1e293b" />
-              <XAxis type="number" dataKey="x" name="Maturity" unit="y"
-                domain={[0, dataMax => Math.ceil(dataMax)]} allowDecimals={false} tickFormatter={v => Math.round(v)}
-                tick={{ fill: '#94a3b8', fontSize: 11 }} stroke="#334155"
-                label={{ value: 'Years to maturity', position: 'insideBottom', offset: -16, fill: '#94a3b8', fontSize: 12 }} />
-              <YAxis type="number" tick={{ fill: '#94a3b8', fontSize: 11 }} stroke="#334155"
-                domain={['auto', 'auto']} tickFormatter={v => (yMetric === 'spread' || yMetric === 'margin' ? Math.round(v) : v.toFixed(1))}
-                label={{ value: yAxisLabel, angle: -90, position: 'insideLeft', fill: '#94a3b8', fontSize: 12 }} />
-              <Tooltip content={<Tip />} />
-              <Legend verticalAlign="top" height={28} wrapperStyle={{ fontSize: 12, color: '#94a3b8' }} />
-              {showZeroLine && <ReferenceLine y={0} stroke={GOLD} strokeDasharray="4 4" label={{ value: 'govt', fill: GOLD, fontSize: 11, position: 'right' }} />}
-              {lineInfo.curve && <Line dataKey="gov" name={lineInfo.name}
-                stroke={GOLD} strokeWidth={2} connectNulls dot={{ r: 2.5, fill: GOLD }} isAnimationActive={false} />}
-              <Scatter dataKey="val" name={`${TYPES.find(t => t.key === typeKey).label} bonds`} fill={ACCENT} isAnimationActive={false} />
-            </ComposedChart>
-          </ResponsiveContainer>
+          <div style={{ position: 'relative', width: '100%', height: 420 }} onMouseLeave={() => setHover(null)}>
+            <ResponsiveContainer width="100%" height={420}>
+              <ComposedChart data={chartData} margin={{ top: 8, right: 20, bottom: 28, left: 4 }}>
+                <CartesianGrid stroke="#1e293b" />
+                <XAxis type="number" dataKey="x" name="Maturity" unit="y"
+                  domain={[0, dataMax => Math.ceil(dataMax)]} allowDecimals={false} tickFormatter={v => Math.round(v)}
+                  tick={{ fill: '#94a3b8', fontSize: 11 }} stroke="#334155"
+                  label={{ value: 'Years to maturity', position: 'insideBottom', offset: -16, fill: '#94a3b8', fontSize: 12 }} />
+                <YAxis type="number" tick={{ fill: '#94a3b8', fontSize: 11 }} stroke="#334155"
+                  domain={['auto', 'auto']} tickFormatter={v => (yMetric === 'spread' || yMetric === 'margin' ? Math.round(v) : v.toFixed(1))}
+                  label={{ value: yAxisLabel, angle: -90, position: 'insideLeft', fill: '#94a3b8', fontSize: 12 }} />
+                <Legend verticalAlign="top" height={28} wrapperStyle={{ fontSize: 12, color: '#94a3b8' }} />
+                {showZeroLine && <ReferenceLine y={0} stroke={GOLD} strokeDasharray="4 4" label={{ value: 'govt', fill: GOLD, fontSize: 11, position: 'right' }} />}
+                {lineInfo.curve && <Line dataKey="gov" name={lineInfo.name}
+                  stroke={GOLD} strokeWidth={2} connectNulls dot={<GovDot />} activeDot={false} isAnimationActive={false} />}
+                <Scatter dataKey="val" name={`${TYPES.find(t => t.key === typeKey).label} bonds`} fill={ACCENT} shape={<BondDot />} isAnimationActive={false} />
+              </ComposedChart>
+            </ResponsiveContainer>
+            {hover && (
+              <div style={{ position: 'absolute', left: hover.cx, top: hover.cy, pointerEvents: 'none', zIndex: 5,
+                transform: hover.cy < 110 ? 'translate(-50%, 14px)' : 'translate(-50%, calc(-100% - 12px))',
+                maxWidth: 260 }}>
+                {renderTip(hover)}
+              </div>
+            )}
+          </div>
         )}
       </div>
 
