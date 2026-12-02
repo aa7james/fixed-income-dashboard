@@ -727,7 +727,7 @@ export default function YieldCurve({ data, instruments, packItems = [], onToggle
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 24, marginBottom: 4 }}>
             <AddToPackButton isInPack={isInPack?.('inflation-linked')} onToggle={() => onTogglePack('inflation-linked')} />
           </div>
-          <InflationLinkedBonds />
+          <InflationLinkedBonds data={data} />
 
           <USYieldCurve data={data} />
 
