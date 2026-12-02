@@ -117,6 +117,28 @@ export default function CorporateBonds({ data, instruments }) {
     return { nominalCurve: build(['Government Bonds']), realCurve: build(['Inflation Linked']) };
   }, [instruments, latest, asOf]);
 
+  // Yield of each benchmark R-bond / I-bond, keyed by its code (e.g. "R2030").
+  // Standard Bank tags every credit bond to one of these, and quotes a spread
+  // over it — so the bond's yield = that benchmark's live yield + the spread.
+  const benchByCode = useMemo(() => {
+    const m = {};
+    if (!latest) return m;
+    const norm = (n) => (n || '').replace(/\s+Bond$/i, '').trim().toUpperCase();
+    for (const i of instruments || []) {
+      if (!['Government Bonds', 'Inflation Linked'].includes(i.category)) continue;
+      const y = num(latest[i.name]);
+      if (y != null && y > 0 && y < 30) m[norm(i.name)] = y;
+    }
+    return m;
+  }, [instruments, latest]);
+  const benchYield = (bmk) => {
+    if (!bmk) return null;
+    const c = String(bmk).trim().toUpperCase();
+    if (benchByCode[c] != null) return benchByCode[c];        // "R2030"
+    if (/^\d/.test(c) && benchByCode['R' + c] != null) return benchByCode['R' + c]; // "2032" -> "R2032"
+    return null;
+  };
+
   const dbType = TYPES.find(t => t.key === typeKey).dbType;
 
   // which govt line (if any) to draw under this type+metric
@@ -172,12 +194,16 @@ export default function CorporateBonds({ data, instruments }) {
       const r = { ...b, ttm, coupon, sp, margin };
 
       if (dbType === 'Fixed') {
-        const gov = ttm != null ? interp(nominalCurve, ttm) : null;
-        r.yld = gov != null && sp != null ? gov + sp / 100 : null;
+        const by = benchYield(b.benchmark);              // the tagged R-bond's live yield
+        const base = by != null ? by : (ttm != null ? interp(nominalCurve, ttm) : null);
+        r.benchY = by; r.benchUsed = by != null;
+        r.yld = base != null && sp != null ? base + sp / 100 : null;
         r.yval = yMetric === 'yield' ? r.yld : yMetric === 'spread' ? sp : coupon;
       } else if (dbType === 'CPI') {
-        const realGov = ttm != null ? interp(realCurve, ttm) : null;
-        r.realYld = realGov != null && sp != null ? realGov + sp / 100 : null;
+        const by = benchYield(b.benchmark);              // the tagged I-bond's live real yield
+        const base = by != null ? by : (ttm != null ? interp(realCurve, ttm) : null);
+        r.benchY = by; r.benchUsed = by != null;
+        r.realYld = base != null && sp != null ? base + sp / 100 : null;
         r.nomYld = r.realYld != null ? r.realYld + cpi : null;
         r.yval = yMetric === 'real' ? r.realYld : yMetric === 'nominal' ? r.nomYld : yMetric === 'spread' ? sp : coupon;
       } else { // Floating
@@ -226,7 +252,13 @@ export default function CorporateBonds({ data, instruments }) {
         {dbType === 'Fixed' && <div>Yield: <strong>{fmtN(p.yld)}%</strong> &nbsp; Spread: <strong>{fmtN(p.sp, 0)}bps</strong></div>}
         {dbType === 'CPI' && <div>Real: <strong>{fmtN(p.realYld)}%</strong> &nbsp; Nominal@{fmtN(cpi, 1)}%: <strong>{fmtN(p.nomYld)}%</strong> &nbsp; Spread: <strong>{fmtN(p.sp, 0)}bps</strong></div>}
         {dbType === 'Floating' && <div>{p.refLabel} {fmtN(p.refRate)}% + <strong>{fmtN(p.margin, 0)}bps</strong> = <strong>{fmtN(p.curYld)}%</strong></div>}
-        {dbType !== 'Floating' && p.benchmark && <div style={{ color: '#94a3b8' }}>Spread to govi curve · nearest bond {dash(p.benchmark)}</div>}
+        {dbType !== 'Floating' && p.benchmark && (
+          <div style={{ color: '#94a3b8' }}>
+            {p.benchUsed
+              ? <>{dash(p.benchmark)} {fmtN(p.benchY)}% + {fmtN(p.sp, 0)}bps</>
+              : <>Spread over govi curve · {dash(p.benchmark)}</>}
+          </div>
+        )}
         <div style={{ color: '#94a3b8' }}>{p.rating || '—'} · {p.sector || '—'}</div>
         <div style={{ color: '#94a3b8' }}>Last traded {fmtDate(p.last_trade_date)}{p.spreadDate && p.spreadDate !== pricing.reportDate ? ` · spread as at ${fmtDate(p.spreadDate)}` : ''}</div>
       </div>
@@ -285,7 +317,6 @@ export default function CorporateBonds({ data, instruments }) {
     { k: 'cury', label: 'Current yield', align: 'right', t: ['Floating'], cell: r => r.curYld != null ? <strong style={{ color: '#4ade80' }}>{fmtN(r.curYld)}%</strong> : '—' },
     { k: 'ltd', label: 'Last traded', align: 'left', t: 'all', cell: r => <span style={{ color: daysSince(r.last_trade_date) > 92 ? GOLD : '#94a3b8' }}>{fmtDate(r.last_trade_date)}</span> },
     // Remaining detail.
-    { k: 'guar', label: 'Guarantor', align: 'left', t: 'all', cell: r => dash(r.guarantor) },
     { k: 'coupon', label: 'Coupon', align: 'right', t: 'all', cell: r => `${fmtN(r.coupon)}%` },
     { k: 'bmk', label: 'Benchmark', align: 'left', t: 'all', cell: r => dash(r.benchmark) },
     { k: 'ttm', label: 'Maturity (y)', align: 'right', t: 'all', cell: r => fmtN(r.ttm, 1) },
@@ -296,6 +327,7 @@ export default function CorporateBonds({ data, instruments }) {
     { k: 'ntr', label: '# trades', align: 'right', t: 'all', cell: r => (r.no_of_trades != null ? fmtN(r.no_of_trades, 0) : '—') },
     { k: 'issued', label: 'Issued', align: 'left', t: 'all', cell: r => fmtDate(r.issue_date) },
     { k: 'matures', label: 'Matures', align: 'left', t: 'all', cell: r => fmtDate(r.maturity_date) },
+    { k: 'guar', label: 'Guarantor', align: 'left', t: 'all', cell: r => dash(r.guarantor) },
   ];
   const cols = COLS.filter(c => c.t === 'all' || c.t.includes(dbType));
 
@@ -455,11 +487,11 @@ export default function CorporateBonds({ data, instruments }) {
         {dbType === 'Floating' ? (
           <><strong style={{ color: '#94a3b8' }}>Current yield (floaters).</strong> = the live reference rate (3m JIBAR {fmtN(refRates.jibar)}%, Zaronia {fmtN(refRates.zaronia)}%, or Prime {fmtN(refRates.prime)}%) + the bond’s current <strong>margin</strong> over that benchmark (Standard Bank’s spread-to-benchmark). The quoted coupon reflects the rate at the last reset, so it differs from today’s current yield.</>
         ) : dbType === 'CPI' ? (
-          <><strong style={{ color: '#94a3b8' }}>Nominal yield (linkers).</strong> = real yield + your <strong>CPI assumption</strong> ({fmtN(cpi, 1)}%). Real yield = the SA real-yield (I-bond) curve at that maturity + the bond’s spread to govi. Change the CPI box to re-price every linker and compare them to the nominal government curve.</>
+          <><strong style={{ color: '#94a3b8' }}>Nominal yield (linkers).</strong> = real yield + your <strong>CPI assumption</strong> ({fmtN(cpi, 1)}%). Real yield = the live yield of the bond’s <strong>benchmark I-bond</strong> + its spread to govi. Change the CPI box to re-price every linker and compare them to the nominal government curve.</>
         ) : (
-          <><strong style={{ color: '#94a3b8' }}>How the yield is built.</strong> Standard Bank quotes each bond as a <strong>spread to govi</strong> (bps over the government curve). Yield here = the SA nominal curve at that maturity (Bloomberg R-bond yields) + its spread, so dots sit above the government line by exactly their credit spread.</>
+          <><strong style={{ color: '#94a3b8' }}>How the yield is built.</strong> Yield here = the live yield of the bond’s <strong>benchmark R-bond</strong> (the one named in the table, Bloomberg yields) + its <strong>spread to govi</strong>. e.g. a bond tagged to R2030 is priced off R2030’s yield plus its spread.</>
         )}
-        {' '}<strong style={{ color: '#94a3b8' }}>Spread→govi</strong> is over the government curve at the bond’s maturity; <strong style={{ color: '#94a3b8' }}>Benchmark</strong> is the nearest reference R-bond SB tags it to (the spread isn’t quoted off that single bond). <strong style={{ color: '#94a3b8' }}>In issue</strong> = amount outstanding (Rbn); <strong style={{ color: '#94a3b8' }}>Traded</strong> = nominal traded on the report day (Rm). Spreads/margins only update on days a bond trades, so an untraded bond carries its <strong>last observed</strong> value forward; the “last traded” date (amber if &gt;3 months) shows how fresh it is.
+        {' '}<strong style={{ color: '#94a3b8' }}>Spread→govi</strong> is Standard Bank’s quoted credit spread; <strong style={{ color: '#94a3b8' }}>Benchmark</strong> is the reference R-bond it’s added to. <strong style={{ color: '#94a3b8' }}>In issue</strong> = amount outstanding (Rbn); <strong style={{ color: '#94a3b8' }}>Traded</strong> = nominal traded on the report day (Rm). Spreads/margins only update on days a bond trades, so an untraded bond carries its <strong>last observed</strong> value forward; the “last traded” date (amber if &gt;3 months) shows how fresh it is.
       </p>
     </div>
   );
