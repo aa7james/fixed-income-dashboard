@@ -160,7 +160,8 @@ export default function InvestmentPack({ packItems, onTogglePack, onReorder, onU
 
           if (key.startsWith('yield-curve')) return (
             <PackSection key={key} {...sectionProps(key, cfg)}>
-              <YieldCurve data={data} instruments={instruments} packMode packConfig={cfg} />
+              <YieldCurve data={data} instruments={instruments} packMode packConfig={cfg}
+                onConfigChange={onUpdateConfig ? (patch) => onUpdateConfig(key, patch) : undefined} />
             </PackSection>
           );
 

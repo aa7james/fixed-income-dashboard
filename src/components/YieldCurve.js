@@ -213,7 +213,7 @@ const SpreadTooltip = ({ active, payload }) => {
 };
 
 
-export default function YieldCurve({ data, instruments, packItems = [], onTogglePack, isInPack, packMode = false, packConfig = null }) {
+export default function YieldCurve({ data, instruments, packItems = [], onTogglePack, isInPack, packMode = false, packConfig = null, onConfigChange = null }) {
   const latest = data.dataRows[data.dataRows.length - 1];
 
   // Live 10y yields for the "Why are yields here?" panel labels.
@@ -322,10 +322,27 @@ export default function YieldCurve({ data, instruments, packItems = [], onToggle
     savePrefs({ activeCategories, tenorRange, selectedPresets, showCash, compareDate });
   }, [activeCategories, tenorRange, selectedPresets, showCash, compareDate, packMode]);
 
+  // In pack mode, persist comparison changes back to the saved pack item.
+  const persistPack = (patch) => { if (packMode && onConfigChange) onConfigChange(patch); };
+
   const togglePreset = (label) => {
-    setSelectedPresets(prev =>
-      prev.includes(label) ? prev.filter(p => p !== label) : [...prev.slice(0, 2), label]
-    );
+    const next = selectedPresets.includes(label)
+      ? selectedPresets.filter(p => p !== label)
+      : [...selectedPresets.slice(0, 2), label];
+    setSelectedPresets(next);
+    persistPack({ selectedPresets: next });
+  };
+  // Pack mode: a single comparison at a time, so picking one swaps it (and clears any date).
+  const choosePreset = (label) => {
+    const next = (selectedPresets.length === 1 && selectedPresets[0] === label) ? [] : [label];
+    setSelectedPresets(next);
+    setCompareDate('');
+    persistPack({ selectedPresets: next, compareDate: '' });
+  };
+  const changeCompareDate = (v) => {
+    setCompareDate(v);
+    if (packMode) { setSelectedPresets([]); persistPack({ compareDate: v, selectedPresets: [] }); }
+    else persistPack({ compareDate: v });
   };
 
   const toggleCategory = (cat) => setActiveCategories(prev => ({ ...prev, [cat]: !prev[cat] }));
@@ -465,6 +482,34 @@ export default function YieldCurve({ data, instruments, packItems = [], onToggle
         )}
       </div>
 
+      {packMode && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', margin: '8px 0 4px' }}>
+          <span style={{ fontSize: 11, color: '#64748b', marginRight: 2 }}>Compare vs:</span>
+          {COMPARISON_PRESETS.map(preset => {
+            const isOn = selectedPresets.includes(preset.label);
+            const idx = selectedPresets.indexOf(preset.label);
+            const color = isOn ? DATE_COLORS[(idx + 1) % DATE_COLORS.length] : undefined;
+            return (
+              <button key={preset.label} onClick={() => choosePreset(preset.label)}
+                style={{ fontSize: 11, fontWeight: 600, padding: '3px 10px', borderRadius: 12, cursor: 'pointer',
+                  border: `1px solid ${isOn ? color : '#334155'}`, background: isOn ? color + '22' : 'transparent', color: isOn ? color : '#64748b' }}>
+                {preset.label}
+              </button>
+            );
+          })}
+          <span style={{ width: 1, height: 16, background: '#334155', margin: '0 2px' }} />
+          <span style={{ fontSize: 11, color: '#64748b' }}>or date:</span>
+          <input type="date" value={compareDate} min={data.dataRows[0]?.dateStr} max={latest?.dateStr}
+            onChange={e => changeCompareDate(e.target.value)}
+            style={{ fontSize: 11, fontWeight: 600, padding: '2px 8px', borderRadius: 12, cursor: 'pointer',
+              border: `1px solid ${compareDate ? '#fbbf24' : '#334155'}`, background: compareDate ? '#fbbf2422' : 'transparent', color: compareDate ? '#fbbf24' : '#94a3b8' }} />
+          {compareDate && (
+            <button onClick={() => changeCompareDate('')} title="Clear the specific date"
+              style={{ fontSize: 13, lineHeight: 1, padding: '0 4px', borderRadius: 8, cursor: 'pointer', border: '1px solid #334155', background: 'transparent', color: '#f87171' }}>×</button>
+          )}
+        </div>
+      )}
+
       {!packMode && (<>
         {/* Tenor range selector */}
         <div className={styles.categoryBar}>
@@ -535,7 +580,7 @@ export default function YieldCurve({ data, instruments, packItems = [], onToggle
               value={compareDate}
               min={data.dataRows[0]?.dateStr}
               max={latest?.dateStr}
-              onChange={e => setCompareDate(e.target.value)}
+              onChange={e => changeCompareDate(e.target.value)}
               title="Compare the curve against a specific date (snaps to the nearest day we have data for)"
               style={{
                 fontSize: 11, fontWeight: 600, padding: '2px 8px', borderRadius: 12, cursor: 'pointer',
@@ -546,7 +591,7 @@ export default function YieldCurve({ data, instruments, packItems = [], onToggle
             />
             {compareDate && (
               <button
-                onClick={() => setCompareDate('')}
+                onClick={() => changeCompareDate('')}
                 title="Clear the specific date"
                 style={{ fontSize: 13, lineHeight: 1, padding: '0 4px', borderRadius: 8, cursor: 'pointer', border: '1px solid #334155', background: 'transparent', color: '#f87171' }}
               >×</button>
