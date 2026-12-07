@@ -73,6 +73,16 @@ function accruedInt(n, c) {
   return (c / 2) * elapsed;
 }
 
+// Future value, at the horizon, of the semi-annual coupons received over H years,
+// each reinvested at rate r (%/yr, semi-annual compounding). Per 100 face.
+// r = 0 reduces to the plain sum of coupons (c × H), i.e. no reinvestment.
+function couponFV(c, H, r) {
+  const m = Math.max(0, Math.round(H * 2)); // number of semi-annual coupons in the horizon
+  let fv = 0;
+  for (let k = 1; k <= m; k++) fv += (c / 2) * Math.pow(1 + r / 200, 2 * H - k);
+  return fv;
+}
+
 // Linear interpolation of a {N, y} curve at x years.
 function interp(curve, x) {
   if (!curve.length) return null;
@@ -228,7 +238,10 @@ export default function SAGovBonds({ data, instruments }) {
   const [shiftMin, setShiftMin] = useState(() => localStorage.getItem('saGovBondsShiftMin') ?? '-100');
   const [shiftMax, setShiftMax] = useState(() => localStorage.getItem('saGovBondsShiftMax') ?? '400');
   const [showCushHist, setShowCushHist] = useState(false);
-  useEffect(() => { try { localStorage.setItem('saGovBondsShiftMin', shiftMin); localStorage.setItem('saGovBondsShiftMax', shiftMax); } catch { /* ignore */ } }, [shiftMin, shiftMax]);
+  // Coupon reinvestment rate (%/yr) for the cushion math. Blank = coupons not reinvested (0%).
+  const [reinvest, setReinvest] = useState(() => localStorage.getItem('saGovBondsReinvest') ?? '7.10');
+  useEffect(() => { try { localStorage.setItem('saGovBondsShiftMin', shiftMin); localStorage.setItem('saGovBondsShiftMax', shiftMax); localStorage.setItem('saGovBondsReinvest', reinvest); } catch { /* ignore */ } }, [shiftMin, shiftMax, reinvest]);
+  const reinvRate = (() => { const v = parseFloat(reinvest); return (reinvest !== '' && isFinite(v) && v >= 0) ? v : 0; })();
   // Cushion-over-time view controls: date window + manual y-axis (blank = auto/full).
   const cushView0 = useMemo(() => { try { return JSON.parse(localStorage.getItem('saGovBondsCushView')) || {}; } catch { return {}; } }, []);
   const [cushFrom, setCushFrom] = useState(cushView0.from ?? '');
@@ -604,13 +617,13 @@ export default function SAGovBonds({ data, instruments }) {
       const spread = yv - interp(curve, N);
       const yRoll = interp(curve, N - H) + spread;
       const price = bondPV(yv, N, c);
-      const couponRet = (c * H / price) * 100;
+      const couponRet = (couponFV(c, H, reinvRate) / price) * 100;
       const cushBps = breakevenReprice(yRoll, N, c, couponRet, price, 0, H); // target = 0% total return
       out.push({ name, label: i.display_label || i.name, c, N, ytm: yv, yRoll, price, couponRet,
         horizonYield: yRoll, cushion: cushBps / 100, beYield: yRoll + cushBps / 100 });
     }
     return out.sort((a, b) => a.N - b.N);
-  }, [latest, instruments, cushNames, horizon, ytmOvr]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [latest, instruments, cushNames, horizon, ytmOvr, reinvRate]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Fan chart: total return (%) for each selected bond, stepped in 50bp increments
   // across the parallel-shift range (endpoints included even if not on a 50bp grid).
@@ -661,13 +674,13 @@ export default function SAGovBonds({ data, instruments }) {
         const spread = yv - interp(curve, N);
         const yRoll = interp(curve, N - H) + spread;
         const price = bondPV(yv, N, c);
-        const couponRet = (c * H / price) * 100;
+        const couponRet = (couponFV(c, H, reinvRate) / price) * 100;
         point[i.name] = +(breakevenReprice(yRoll, N, c, couponRet, price, 0, H) / 100).toFixed(3);
       }
       out.push(point);
     }
     return out;
-  }, [showCushHist, instruments, allRows, cushNames, horizon, cushFrom, cushTo]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [showCushHist, instruments, allRows, cushNames, horizon, cushFrom, cushTo, reinvRate]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!latest) return <div style={{ color: '#64748b' }}>No data available.</div>;
 
@@ -1088,6 +1101,22 @@ export default function SAGovBonds({ data, instruments }) {
           <input type="number" step="25" value={shiftMax} onChange={e => setShiftMax(e.target.value)}
             style={{ width: 70, fontSize: 12, padding: '4px 6px', borderRadius: 8, border: '1px solid #334155', background: '#0f172a', color: '#e2e8f0' }} />
           <span style={{ fontSize: 11, color: '#64748b' }}>parallel moves applied at the horizon</span>
+          <span style={{ width: 1, height: 18, background: '#334155', margin: '0 4px' }} />
+          <span style={{ fontSize: 12, color: '#94a3b8', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            Reinvest coupons at
+            <input type="text" inputMode="decimal" value={reinvest}
+              onChange={e => { const v = e.target.value; if (v === '' || /^[0-9]*\.?[0-9]*$/.test(v)) setReinvest(v); }}
+              onFocus={e => e.target.select()} placeholder="off"
+              title="Rate coupons are reinvested at over the horizon. Clear (×) to switch reinvestment off (0%)."
+              style={{ width: 54, fontSize: 12, fontWeight: 700, padding: '4px 6px', borderRadius: 8, textAlign: 'right',
+                border: `1px solid ${reinvest !== '' ? '#0e7490' : '#475569'}`, background: '#0f172a',
+                color: reinvest !== '' ? '#22d3ee' : '#64748b' }} />
+            <span>%</span>
+            {reinvest !== '' && (
+              <button onClick={() => setReinvest('')} title="Switch reinvestment off (0%)"
+                style={{ fontSize: 13, lineHeight: 1, padding: '0 4px', borderRadius: 8, cursor: 'pointer', border: '1px solid #334155', background: 'transparent', color: '#f87171' }}>×</button>
+            )}
+          </span>
         </div>
 
         {cushData.length === 0 ? (
@@ -1216,7 +1245,7 @@ export default function SAGovBonds({ data, instruments }) {
         )}
 
         <p style={{ fontSize: 11, color: '#475569', margin: '14px 2px 0', lineHeight: 1.4 }}>
-          <strong style={{ color: '#e2e8f0' }}>Cushion</strong> = the parallel yield rise at which the {hLbl} total return (carry + roll-down, full semi-annual reprice) falls to <strong>zero</strong> — i.e. <strong>BE yield − Horizon yield</strong>. <strong>Horizon yield</strong> = the bond rolled {hLbl} down today's curve (keeping its spread). Independent of the cash-benchmark buttons above; uses the editable YTMs from the table and the current horizon.
+          <strong style={{ color: '#e2e8f0' }}>Cushion</strong> = the parallel yield rise at which the {hLbl} total return (carry + roll-down, full semi-annual reprice) falls to <strong>zero</strong> — i.e. <strong>BE yield − Horizon yield</strong>. <strong>Horizon yield</strong> = the bond rolled {hLbl} down today's curve (keeping its spread). Coupons are reinvested at {reinvest !== '' ? <strong style={{ color: '#22d3ee' }}>{reinvRate.toFixed(2)}%</strong> : <strong>0% (off)</strong>}. Independent of the cash-benchmark buttons above; uses the editable YTMs from the table and the current horizon.
         </p>
       </div>
     </div>
