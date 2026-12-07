@@ -48,10 +48,14 @@ const CustomTooltip = ({ active, payload, label }) => {
   );
 };
 
-export default function RiskPremiumChart({ data, onTogglePack, isInPack, defaultPeriod = '1Y' }) {
-  const [period, setPeriod] = useState(defaultPeriod);
-  const [customFrom, setCustomFrom] = useState('');
-  const [customTo, setCustomTo] = useState('');
+export default function RiskPremiumChart({ data, onTogglePack, isInPack, defaultPeriod = '1Y', defaultCustomFrom = '', defaultCustomTo = '', onPeriodChange }) {
+  const [period, setPeriodState] = useState(defaultPeriod);
+  const [customFrom, setCustomFromState] = useState(defaultCustomFrom);
+  const [customTo, setCustomToState] = useState(defaultCustomTo);
+  // Report changes so a parent (e.g. the Investment Pack) can persist the chosen period.
+  const setPeriod = (p) => { setPeriodState(p); onPeriodChange?.({ period: p, customFrom, customTo }); };
+  const setCustomFrom = (v) => { setCustomFromState(v); onPeriodChange?.({ period, customFrom: v, customTo }); };
+  const setCustomTo = (v) => { setCustomToState(v); onPeriodChange?.({ period, customFrom, customTo: v }); };
   const dataRows = useMemo(() => data?.dataRows || [], [data]);
 
   const chartData = useMemo(() => {

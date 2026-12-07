@@ -4,7 +4,7 @@ import jsPDF from 'jspdf';
 import YieldCurve from './YieldCurve';
 import InflationLinkedBonds from './InflationLinkedBonds';
 import MarketPricing from './MarketPricing';
-import { ChartInner } from './MyCharts';
+import { ChartInner, PeriodSelector } from './MyCharts';
 import TBillPremiumChart from './TBillPremiumChart';
 import RiskPremiumChart from './RiskPremiumChart';
 import styles from './InvestmentPack.module.css';
@@ -46,7 +46,7 @@ function PackSection({ itemKey, note, onRemove, onUpdateNote, onDragStart, onDra
   );
 }
 
-export default function InvestmentPack({ packItems, onTogglePack, onReorder, onUpdateNote, data, instruments }) {
+export default function InvestmentPack({ packItems, onTogglePack, onReorder, onUpdateNote, onUpdateConfig, data, instruments }) {
   const dragKey = useRef(null);
   const [dragOverKey, setDragOverKey] = useState(null);
 
@@ -178,7 +178,8 @@ export default function InvestmentPack({ packItems, onTogglePack, onReorder, onU
 
           if (key === 'risk-premium') return (
             <PackSection key={key} {...sectionProps(key, cfg)}>
-              <RiskPremiumChart data={data} defaultPeriod="5Y" />
+              <RiskPremiumChart data={data} defaultPeriod={cfg.period || '5Y'} defaultCustomFrom={cfg.customFrom || ''} defaultCustomTo={cfg.customTo || ''}
+                onPeriodChange={onUpdateConfig ? (p) => onUpdateConfig(key, p) : undefined} />
             </PackSection>
           );
 
@@ -192,8 +193,16 @@ export default function InvestmentPack({ packItems, onTogglePack, onReorder, onU
             const chart = { id: cfg.chartId, name: cfg.chartName, series: cfg.series };
             return (
               <PackSection key={key} {...sectionProps(key, cfg)}>
-                <h3 className={styles.sectionTitle}>{cfg.chartName}</h3>
-                <ChartInner chart={chart} data={data} period={cfg.period} customFrom={cfg.customFrom} customTo={cfg.customTo} height={450} />
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                  <h3 className={styles.sectionTitle}>{cfg.chartName}</h3>
+                  {onUpdateConfig && (
+                    <PeriodSelector
+                      period={cfg.period || '1Y'} setPeriod={(p) => onUpdateConfig(key, { period: p })}
+                      customFrom={cfg.customFrom || ''} setCustomFrom={(v) => onUpdateConfig(key, { customFrom: v })}
+                      customTo={cfg.customTo || ''} setCustomTo={(v) => onUpdateConfig(key, { customTo: v })} />
+                  )}
+                </div>
+                <ChartInner chart={chart} data={data} period={cfg.period || '1Y'} customFrom={cfg.customFrom} customTo={cfg.customTo} height={450} />
               </PackSection>
             );
           }

@@ -163,7 +163,7 @@ export function ChartInner({ chart, data, period, customFrom, customTo, height, 
   );
 }
 
-function PeriodSelector({ period, setPeriod, customFrom, setCustomFrom, customTo, setCustomTo }) {
+export function PeriodSelector({ period, setPeriod, customFrom, setCustomFrom, customTo, setCustomTo }) {
   return (
     <div className={styles.periodWrap}>
       <div className={styles.miniPeriods}>

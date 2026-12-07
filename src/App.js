@@ -74,6 +74,12 @@ export default function App() {
       item.key === key ? { ...item, config: { ...item.config, note } } : item
     ));
 
+  // Merge arbitrary config (e.g. a chosen time period) into a pack item, persisted.
+  const updatePackConfig = (key, patch) =>
+    savePack(packItems.map(item =>
+      item.key === key ? { ...item, config: { ...item.config, ...patch } } : item
+    ));
+
   const reorderPack = (fromKey, toKey) => {
     const from = packItems.findIndex(i => i.key === fromKey);
     const to   = packItems.findIndex(i => i.key === toKey);
@@ -196,7 +202,7 @@ export default function App() {
             {activeTab === 'Corporate Bonds' && <CorporateBonds data={data} instruments={instruments} />}
             {activeTab === 'SA Linkers'      && <ILBonds        data={data} instruments={instruments} />}
             {activeTab === 'Preference Shares' && <PreferenceSharesTab data={data} instruments={instruments} />}
-            {activeTab === 'Investment Pack' && <InvestmentPack packItems={packItems} onTogglePack={togglePack} onReorder={reorderPack} onUpdateNote={updatePackNote} data={data} instruments={instruments} />}
+            {activeTab === 'Investment Pack' && <InvestmentPack packItems={packItems} onTogglePack={togglePack} onReorder={reorderPack} onUpdateNote={updatePackNote} onUpdateConfig={updatePackConfig} data={data} instruments={instruments} />}
             {activeTab === 'Instruments'     && <InstrumentsAdmin />}
           </main>
         </>
