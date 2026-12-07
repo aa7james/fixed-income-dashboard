@@ -229,6 +229,13 @@ export default function SAGovBonds({ data, instruments }) {
   const [shiftMax, setShiftMax] = useState(() => localStorage.getItem('saGovBondsShiftMax') ?? '400');
   const [showCushHist, setShowCushHist] = useState(false);
   useEffect(() => { try { localStorage.setItem('saGovBondsShiftMin', shiftMin); localStorage.setItem('saGovBondsShiftMax', shiftMax); } catch { /* ignore */ } }, [shiftMin, shiftMax]);
+  // Cushion-over-time view controls: date window + manual y-axis (blank = auto/full).
+  const cushView0 = useMemo(() => { try { return JSON.parse(localStorage.getItem('saGovBondsCushView')) || {}; } catch { return {}; } }, []);
+  const [cushFrom, setCushFrom] = useState(cushView0.from ?? '');
+  const [cushTo, setCushTo] = useState(cushView0.to ?? '');
+  const [cushYMin, setCushYMin] = useState(cushView0.yMin ?? '');
+  const [cushYMax, setCushYMax] = useState(cushView0.yMax ?? '');
+  useEffect(() => { try { localStorage.setItem('saGovBondsCushView', JSON.stringify({ from: cushFrom, to: cushTo, yMin: cushYMin, yMax: cushYMax })); } catch { /* ignore */ } }, [cushFrom, cushTo, cushYMin, cushYMax]);
 
   // the data row on or before the selected as-of date (rows are sorted ascending)
   const latest = useMemo(() => {
@@ -605,22 +612,25 @@ export default function SAGovBonds({ data, instruments }) {
     return out.sort((a, b) => a.N - b.N);
   }, [latest, instruments, cushNames, horizon, ytmOvr]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Fan chart: total return (%) for each selected bond across the parallel-shift range.
-  const fanData = useMemo(() => {
-    if (!cushData.length) return [];
+  // Fan chart: total return (%) for each selected bond, stepped in 50bp increments
+  // across the parallel-shift range (endpoints included even if not on a 50bp grid).
+  const { fanData, fanTicks } = useMemo(() => {
+    if (!cushData.length) return { fanData: [], fanTicks: undefined };
     const lo = parseFloat(shiftMin), hi = parseFloat(shiftMax);
-    if (!isFinite(lo) || !isFinite(hi) || hi <= lo) return [];
-    const steps = 24, out = [];
-    for (let s = 0; s <= steps; s++) {
-      const dyBps = lo + (hi - lo) * s / steps;
+    if (!isFinite(lo) || !isFinite(hi) || hi <= lo) return { fanData: [], fanTicks: undefined };
+    const xs = [], ticks = [];
+    const first = Math.ceil(lo / 50) * 50;
+    if (lo < first - 1e-9) xs.push(lo);
+    for (let v = first; v <= hi + 1e-9; v += 50) { xs.push(v); ticks.push(v); }
+    if (xs[xs.length - 1] < hi - 1e-9) xs.push(hi);
+    const out = xs.map(dyBps => {
       const row = { shift: Math.round(dyBps) };
       for (const b of cushData) {
-        const tr = b.couponRet + (bondPV(b.yRoll + dyBps / 100, b.N - horizon, b.c) / b.price - 1) * 100;
-        row[b.name] = +tr.toFixed(3);
+        row[b.name] = +(b.couponRet + (bondPV(b.yRoll + dyBps / 100, b.N - horizon, b.c) / b.price - 1) * 100).toFixed(3);
       }
-      out.push(row);
-    }
-    return out;
+      return row;
+    });
+    return { fanData: out, fanTicks: ticks.map(v => Math.round(v)) };
   }, [cushData, shiftMin, shiftMax, horizon]);
 
   const cushBars = useMemo(() => cushData.map(b => ({ name: b.name, label: b.label, cushion: +b.cushion.toFixed(2) })).sort((a, b) => b.cushion - a.cushion), [cushData]);
@@ -630,10 +640,14 @@ export default function SAGovBonds({ data, instruments }) {
     if (!showCushHist || !instruments?.length || !allRows.length || !cushNames.length) return [];
     const H = horizon;
     const insts = cushNames.map(n => instruments.find(i => i.name === n)).filter(i => i && i.coupon != null && i.maturity_date);
-    const step = Math.max(1, Math.ceil(allRows.length / 400)); // cap ~400 points for performance
+    // Restrict to the chosen date window, then sample that window (so zooming adds detail).
+    const fromMs = cushFrom ? new Date(cushFrom).getTime() : -Infinity;
+    const toMs = cushTo ? new Date(cushTo).getTime() + 86400000 : Infinity;
+    const winRows = allRows.filter(r => r.date.getTime() >= fromMs && r.date.getTime() <= toMs);
+    const step = Math.max(1, Math.ceil(winRows.length / 400)); // cap ~400 points for performance
     const out = [];
-    for (let idx = 0; idx < allRows.length; idx += step) {
-      const r = allRows[idx], now = r.date;
+    for (let idx = 0; idx < winRows.length; idx += step) {
+      const r = winRows[idx], now = r.date;
       const curve = curveAt(instruments, r, now);
       if (curve.length < 2) continue;
       const point = { t: now.getTime() };
@@ -653,7 +667,7 @@ export default function SAGovBonds({ data, instruments }) {
       out.push(point);
     }
     return out;
-  }, [showCushHist, instruments, allRows, cushNames, horizon]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [showCushHist, instruments, allRows, cushNames, horizon, cushFrom, cushTo]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!latest) return <div style={{ color: '#64748b' }}>No data available.</div>;
 
@@ -1109,7 +1123,7 @@ export default function SAGovBonds({ data, instruments }) {
             <ResizableChart height={360}>
               <ComposedChart data={fanData} margin={{ top: 10, right: 20, bottom: 24, left: 8 }}>
                 <CartesianGrid stroke="#334155" strokeDasharray="3 3" />
-                <XAxis dataKey="shift" type="number" reversed domain={['dataMin', 'dataMax']} tick={{ fill: '#94a3b8', fontSize: 11 }} stroke="#475569"
+                <XAxis dataKey="shift" type="number" reversed domain={['dataMin', 'dataMax']} ticks={fanTicks} interval={0} tick={{ fill: '#94a3b8', fontSize: 11 }} stroke="#475569"
                   tickFormatter={v => `${v > 0 ? '+' : ''}${v}`} label={{ value: 'Parallel shift (bps)', position: 'insideBottom', offset: -12, fill: '#64748b', fontSize: 12 }} />
                 <YAxis tick={{ fill: '#94a3b8', fontSize: 11 }} stroke="#475569" width={48} tickFormatter={v => `${v}%`}
                   label={{ value: 'Total return %', angle: -90, position: 'insideLeft', fill: '#64748b', fontSize: 11 }} />
@@ -1145,26 +1159,58 @@ export default function SAGovBonds({ data, instruments }) {
                   {showCushHist ? '▾ Minimise' : '▸ Show'}
                 </button>
               </div>
-              {showCushHist && (cushHistory.length === 0 ? (
-                <p style={{ fontSize: 12, color: '#64748b', marginTop: 10 }}>Not enough history at this horizon.</p>
-              ) : (
+              {showCushHist && (
                 <div style={{ marginTop: 12 }}>
-                  <ResizableChart height={340}>
-                    <ComposedChart data={cushHistory} margin={{ top: 10, right: 16, bottom: 24, left: 8 }}>
-                      <CartesianGrid stroke="#334155" strokeDasharray="3 3" />
-                      <XAxis dataKey="t" type="number" scale="time" domain={['dataMin', 'dataMax']} tickFormatter={fmtAxisDate} tick={{ fill: '#94a3b8', fontSize: 11 }} stroke="#475569" minTickGap={40} />
-                      <YAxis tick={{ fill: '#94a3b8', fontSize: 11 }} stroke="#475569" width={48} tickFormatter={v => `${v}%`}
-                        label={{ value: '% cushion', angle: -90, position: 'insideLeft', fill: '#64748b', fontSize: 11 }} />
-                      <Tooltip content={<CushHistTip />} />
-                      <Legend wrapperStyle={{ fontSize: 12 }} />
-                      {cushData.map(b => (
-                        <Line key={b.name} type="monotone" dataKey={b.name} name={b.label.replace(/ Bond$/, '')} stroke={cushColor(b.name)} strokeWidth={1.8} dot={false} connectNulls isAnimationActive={false} />
-                      ))}
-                    </ComposedChart>
-                  </ResizableChart>
-                  <p style={{ fontSize: 11, color: '#475569', margin: '8px 2px 0' }}>Each bond's cushion (yield rise to zero {hLbl} total return) on every sampled day in our history. Uses each day's actual YTMs.</p>
+                  <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10 }}>
+                    <span style={{ fontSize: 12, color: '#94a3b8', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      Period:
+                      <input type="date" value={cushFrom} min={minISO} max={maxISO} onChange={e => setCushFrom(e.target.value)}
+                        style={{ fontSize: 12, padding: '4px 6px', borderRadius: 8, border: '1px solid #334155', background: '#0f172a', color: '#e2e8f0' }} />
+                      <span style={{ color: '#475569' }}>to</span>
+                      <input type="date" value={cushTo} min={minISO} max={maxISO} onChange={e => setCushTo(e.target.value)}
+                        style={{ fontSize: 12, padding: '4px 6px', borderRadius: 8, border: '1px solid #334155', background: '#0f172a', color: '#e2e8f0' }} />
+                    </span>
+                    {[['All', 0], ['10y', 10], ['5y', 5], ['2y', 2]].map(([lbl, yrs]) => (
+                      <button key={lbl} onClick={() => { if (!yrs) { setCushFrom(''); setCushTo(''); } else { const d = new Date(allRows[allRows.length - 1].date); const t = iso(d); d.setFullYear(d.getFullYear() - yrs); setCushFrom(iso(d)); setCushTo(t); } }}
+                        style={{ fontSize: 11, padding: '4px 10px', borderRadius: 8, cursor: 'pointer', border: '1px solid #334155', background: '#0f172a', color: '#94a3b8' }}>{lbl}</button>
+                    ))}
+                    <span style={{ fontSize: 12, color: '#4ade80', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      Y-axis (%):
+                      <input type="number" step="0.5" placeholder="min" value={cushYMin} onChange={e => setCushYMin(e.target.value)}
+                        style={{ width: 64, fontSize: 12, padding: '4px 6px', borderRadius: 8, border: '1px solid #334155', background: '#0f172a', color: '#e2e8f0' }} />
+                      <span style={{ color: '#475569' }}>–</span>
+                      <input type="number" step="0.5" placeholder="max" value={cushYMax} onChange={e => setCushYMax(e.target.value)}
+                        style={{ width: 64, fontSize: 12, padding: '4px 6px', borderRadius: 8, border: '1px solid #334155', background: '#0f172a', color: '#e2e8f0' }} />
+                    </span>
+                    {(cushFrom || cushTo || cushYMin !== '' || cushYMax !== '') && (
+                      <button onClick={() => { setCushFrom(''); setCushTo(''); setCushYMin(''); setCushYMax(''); }}
+                        style={{ fontSize: 11, padding: '4px 10px', borderRadius: 8, cursor: 'pointer', border: '1px solid #334155', background: '#0f172a', color: '#94a3b8' }}>Reset</button>
+                    )}
+                    <span style={{ fontSize: 11, color: '#64748b' }}>blank = full / auto</span>
+                  </div>
+                  {cushHistory.length === 0 ? (
+                    <p style={{ fontSize: 12, color: '#64748b' }}>Not enough history in this window at this horizon.</p>
+                  ) : (
+                    <>
+                      <ResizableChart height={340}>
+                        <ComposedChart data={cushHistory} margin={{ top: 10, right: 16, bottom: 24, left: 8 }}>
+                          <CartesianGrid stroke="#334155" strokeDasharray="3 3" />
+                          <XAxis dataKey="t" type="number" scale="time" domain={['dataMin', 'dataMax']} tickFormatter={fmtAxisDate} tick={{ fill: '#94a3b8', fontSize: 11 }} stroke="#475569" minTickGap={40} />
+                          <YAxis tick={{ fill: '#94a3b8', fontSize: 11 }} stroke="#475569" width={48} tickFormatter={v => `${v}%`} allowDataOverflow
+                            domain={[cushYMin !== '' ? +cushYMin : 'auto', cushYMax !== '' ? +cushYMax : 'auto']}
+                            label={{ value: '% cushion', angle: -90, position: 'insideLeft', fill: '#64748b', fontSize: 11 }} />
+                          <Tooltip content={<CushHistTip />} />
+                          <Legend wrapperStyle={{ fontSize: 12 }} />
+                          {cushData.map(b => (
+                            <Line key={b.name} type="monotone" dataKey={b.name} name={b.label.replace(/ Bond$/, '')} stroke={cushColor(b.name)} strokeWidth={1.8} dot={false} connectNulls isAnimationActive={false} />
+                          ))}
+                        </ComposedChart>
+                      </ResizableChart>
+                      <p style={{ fontSize: 11, color: '#475569', margin: '8px 2px 0' }}>Each bond's cushion (yield rise to zero {hLbl} total return) on every sampled day in the chosen window. Uses each day's actual YTMs.</p>
+                    </>
+                  )}
                 </div>
-              ))}
+              )}
             </div>
           </>
         )}
