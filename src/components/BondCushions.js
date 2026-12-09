@@ -69,7 +69,7 @@ export default function BondCushions({
   const [shiftMax, setShiftMax] = useState(() => packMode ? (cfg.shiftMax ?? '400') : (localStorage.getItem('saGovBondsShiftMax') ?? '400'));
   const [reinvest, setReinvest] = useState(() => packMode ? (cfg.reinvest ?? '7.10') : (localStorage.getItem('saGovBondsReinvest') ?? '7.10'));
   const [barYMin, setBarYMin] = useState(() => packMode ? (cfg.barYMin ?? '') : (view0.barYMin ?? ''));
-  const [barYMax, setBarYMax] = useState(() => packMode ? (cfg.barYMax ?? '') : (view0.barYMax ?? ''));
+  const [barYMax, setBarYMax] = useState(() => packMode ? (cfg.barYMax ?? '5') : (view0.barYMax ?? '5'));
   const [showCushHist, setShowCushHist] = useState(packMode ? (cfg.showHist ?? false) : false);
   const [cushFrom, setCushFrom] = useState(() => packMode ? (cfg.from ?? '') : (view0.from ?? ''));
   const [cushTo, setCushTo] = useState(() => packMode ? (cfg.to ?? '') : (view0.to ?? ''));
