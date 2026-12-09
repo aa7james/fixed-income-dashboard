@@ -26,7 +26,25 @@ export default function App() {
   const [data, setData] = useState(null);
   const [groups, setGroups] = useState({});
   const [instruments, setInstruments] = useState([]);
-  const [activeTab, setActiveTab] = useState('Yield Curve');
+  const [activeTab, setActiveTab] = useState(() => {
+    // Deep-link support: ?tab=Investment Pack (or #Investment Pack) opens that tab directly.
+    try {
+      const fromQuery = new URLSearchParams(window.location.search).get('tab');
+      const fromHash = decodeURIComponent((window.location.hash || '').replace(/^#/, ''));
+      const want = fromQuery || fromHash;
+      if (want && TABS.includes(want)) return want;
+    } catch { /* ignore */ }
+    return 'Yield Curve';
+  });
+
+  // Keep the URL in sync so the current tab is shareable/bookmarkable.
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      params.set('tab', activeTab);
+      window.history.replaceState(null, '', `${window.location.pathname}?${params.toString()}`);
+    } catch { /* ignore */ }
+  }, [activeTab]);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadingMsg, setLoadingMsg] = useState('Connecting to database…');
