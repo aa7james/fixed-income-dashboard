@@ -198,7 +198,7 @@ export default function App() {
             {activeTab === 'My Charts'       && <MyCharts       data={data} refreshTrigger={chartRefresh} onTogglePack={togglePack} isInPack={isInPack} />}
             {activeTab === 'Model Portfolio' && <ModelPortfolio data={data} instruments={instruments} />}
             {activeTab === 'Portfolios'      && <Portfolios     data={data} instruments={instruments} />}
-            {activeTab === 'SA Govt Bonds'   && <SAGovBonds     data={data} instruments={instruments} />}
+            {activeTab === 'SA Govt Bonds'   && <SAGovBonds     data={data} instruments={instruments} onTogglePack={togglePack} isInPack={isInPack} />}
             {activeTab === 'Corporate Bonds' && <CorporateBonds data={data} instruments={instruments} />}
             {activeTab === 'SA Linkers'      && <ILBonds        data={data} instruments={instruments} />}
             {activeTab === 'Preference Shares' && <PreferenceSharesTab data={data} instruments={instruments} />}

@@ -5,6 +5,7 @@ import YieldCurve from './YieldCurve';
 import InflationLinkedBonds from './InflationLinkedBonds';
 import MarketPricing from './MarketPricing';
 import { ChartInner, PeriodSelector } from './MyCharts';
+import BondCushions from './BondCushions';
 import TBillPremiumChart from './TBillPremiumChart';
 import RiskPremiumChart from './RiskPremiumChart';
 import styles from './InvestmentPack.module.css';
@@ -168,6 +169,13 @@ export default function InvestmentPack({ packItems, onTogglePack, onReorder, onU
           if (key === 'inflation-linked') return (
             <PackSection key={key} {...sectionProps(key, cfg)}>
               <InflationLinkedBonds />
+            </PackSection>
+          );
+
+          if (key === 'bond-cushions') return (
+            <PackSection key={key} {...sectionProps(key, cfg)}>
+              <BondCushions data={data} instruments={instruments} packMode packConfig={cfg}
+                onConfigChange={onUpdateConfig ? (patch) => onUpdateConfig(key, patch) : undefined} />
             </PackSection>
           );
 
