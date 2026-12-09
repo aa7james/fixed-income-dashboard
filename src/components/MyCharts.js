@@ -12,7 +12,7 @@ import { makeDateFmt, dateSpanDays } from './axisFormat';
 import RiskPremiumChart from './RiskPremiumChart';
 import styles from './MyCharts.module.css';
 
-const SERIES_COLORS = ['#38bdf8', '#4ade80', '#fb923c', '#f472b6', '#a78bfa', '#facc15', '#34d399', '#f87171'];
+export const SERIES_COLORS = ['#38bdf8', '#4ade80', '#fb923c', '#f472b6', '#a78bfa', '#facc15', '#34d399', '#f87171'];
 const PERIODS = ['1M', '3M', '6M', '1Y', '2Y', '5Y', '10Y', 'ALL', 'Custom'];
 
 function filterByPeriod(dataRows, period, customFrom, customTo) {

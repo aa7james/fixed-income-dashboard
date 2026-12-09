@@ -4,7 +4,7 @@ import jsPDF from 'jspdf';
 import YieldCurve from './YieldCurve';
 import InflationLinkedBonds from './InflationLinkedBonds';
 import MarketPricing from './MarketPricing';
-import { ChartInner, PeriodSelector } from './MyCharts';
+import { ChartInner, PeriodSelector, SERIES_COLORS } from './MyCharts';
 import BondCushions from './BondCushions';
 import TBillPremiumChart from './TBillPremiumChart';
 import RiskPremiumChart from './RiskPremiumChart';
@@ -211,6 +211,34 @@ export default function InvestmentPack({ packItems, onTogglePack, onReorder, onU
                       customTo={cfg.customTo || ''} setCustomTo={(v) => onUpdateConfig(key, { customTo: v })} />
                   )}
                 </div>
+                {onUpdateConfig && (() => {
+                  const seriesList = cfg.series || [];
+                  const used = new Set(seriesList.map(s => s.instrument || s.instrumentA || s.key));
+                  const addable = (data.columns || []).map(c => c.name).filter(n => n && !used.has(n)).sort((a, b) => a.localeCompare(b));
+                  return (
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', margin: '2px 0 10px' }}>
+                      <span style={{ fontSize: 11, color: '#64748b' }}>Lines:</span>
+                      {seriesList.map((s, i) => {
+                        const color = s.color || SERIES_COLORS[i % SERIES_COLORS.length];
+                        return (
+                          <span key={s.key} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, padding: '3px 8px', borderRadius: 999, border: '1px solid #334155', background: '#0f172a', color: '#cbd5e1' }}>
+                            <span style={{ width: 8, height: 8, borderRadius: '50%', background: color }} />
+                            {s.label}
+                            <button onClick={() => onUpdateConfig(key, { series: seriesList.filter(x => x.key !== s.key) })} title="Remove this line"
+                              style={{ background: 'none', border: 'none', color: '#f87171', cursor: 'pointer', fontSize: 13, lineHeight: 1, padding: 0 }}>×</button>
+                          </span>
+                        );
+                      })}
+                      {addable.length > 0 && (
+                        <select value="" onChange={e => { const col = e.target.value; if (!col) return; onUpdateConfig(key, { series: [...seriesList, { key: col, label: col, instrument: col, type: 'line', axis: 'left' }] }); }}
+                          style={{ fontSize: 11, padding: '3px 8px', borderRadius: 8, border: '1px solid #334155', background: '#0f172a', color: '#e2e8f0' }}>
+                          <option value="">+ Add line…</option>
+                          {addable.map(n => <option key={n} value={n}>{n}</option>)}
+                        </select>
+                      )}
+                    </div>
+                  );
+                })()}
                 <ChartInner chart={chart} data={data} period={cfg.period || '1Y'} customFrom={cfg.customFrom} customTo={cfg.customTo} height={450} />
               </PackSection>
             );
